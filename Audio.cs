@@ -1,0 +1,117 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Linq;
+
+[ComImport,Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class Devices {}
+[ComImport,Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDevices { void All(int flow,int mask,out ICollectionAudio list); }
+[ComImport,Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ICollectionAudio { void Count(out int count);void Item(int index,out IDevice item); }
+[ComImport,Guid("D666063F-1587-4E43-81F1-B948E807363F"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDevice {void Activate(ref Guid id,int context,IntPtr args,out IManager manager);}
+[ComImport,Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IManager {void Skip1();void Skip2();void Sessions(out ISessions list);}
+[ComImport,Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISessions {void Count(out int n);void Item(int i,[MarshalAs(UnmanagedType.IUnknown)]out object item);}
+[ComImport,Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISession {
+ void State(out int state);void GetName();void SetName();void GetIcon();void SetIcon();void GetGroup(out Guid group);void SetGroup();void Register();void Unregister();void Identifier();
+ void Instance([MarshalAs(UnmanagedType.LPWStr)]out string id);
+ [PreserveSig]int ProcessId(out int pid);
+}
+[ComImport,Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ILevel {void Set(float level,ref Guid context);void Get(out float level);}
+class Audio {
+ public string Id;
+ public ILevel Volume;
+ public static List<Audio> Find(bool includeInactive=false){
+    var result=new List<Audio>();
+    var ids=new HashSet<int>();
+    foreach(var p in Process.GetProcessesByName("ms-teams"))using(p)ids.Add(p.Id);
+    ICollectionAudio devices;
+    ((IDevices)new Devices()).All(0,1,out devices);
+    int count;devices.Count(out count);
+    for(int i=0;i<count;i++){
+        IDevice dev;devices.Item(i,out dev);
+        Guid iid=typeof(IManager).GUID;
+        IManager manager;dev.Activate(ref iid,23,IntPtr.Zero,out manager);
+        ISessions sessions;manager.Sessions(out sessions);
+        int n;sessions.Count(out n);
+        for(int j=0;j<n;j++){
+            object item;sessions.Item(j,out item);
+            ISession s=(ISession)item;
+            int pid,state;s.State(out state);
+            if((state!=1 && !(includeInactive && state==0)) || s.ProcessId(out pid)!=0 || !ids.Contains(pid))continue;
+            string key;s.Instance(out key);
+            result.Add(new Audio{Id=key,Volume=(ILevel)item});
+        }
+    }
+    return result;
+ }
+}
+
+class Mixer {
+    class Channel {
+        public Audio Device;
+        public float Base,Last;
+        public bool Changed;
+        public float Read(){float v;Device.Volume.Get(out v);return v;}
+        public void Set(float value){
+            Guid g=Guid.Empty;
+            Device.Volume.Set(value,ref g);Last=value;Changed=Math.Abs(value-Base)>0.00001f;
+        }
+    }
+    Dictionary<string,Channel> channels=new Dictionary<string,Channel>();
+    public int Count {get{return channels.Count;}}
+    public void Discover(List<Audio> list){
+        foreach(var key in channels.Keys.Except(list.Select(x=>x.Id)).ToArray()){
+            Restore(channels[key]);channels.Remove(key);
+        }
+        foreach(var d in list){
+            if(channels.ContainsKey(d.Id))continue;
+            var c=new Channel{Device=d};c.Last=c.Base=c.Read();channels.Add(d.Id,c);
+        }
+    }
+    static void Restore(Channel c){
+        if(c.Changed && Math.Abs(c.Read()-c.Last)<0.0001f)c.Set(c.Base);
+        c.Changed=false;
+    }
+    public bool Release(){
+        bool ok=true;
+        foreach(var c in channels.Values)try{Restore(c);}catch(COMException){ok=false;}
+        channels.Clear();return ok;
+    }
+    public bool FullVolumeOnExit(Func<List<Audio>> find){
+        bool ok=true;
+        var sessions=channels.ToDictionary(pair=>pair.Key,pair=>pair.Value.Device);
+        try{
+            foreach(var session in find())sessions[session.Id]=session;
+        }catch(Exception){ok=false;}
+        channels.Clear();
+        foreach(var audio in sessions.Values){
+            try{
+                Guid context=Guid.Empty;
+                audio.Volume.Set(1f,ref context);
+                float actual;audio.Volume.Get(out actual);
+                if(Math.Abs(actual-1f)>0.0001f)ok=false;
+            }catch(Exception){ok=false;}
+        }
+        return ok;
+    }
+    public bool Apply(float percent){
+        foreach(var c in channels.Values){
+            float v=c.Read();
+            if(Math.Abs(v-c.Last)>0.0001f){
+                if(c.Changed)return false;
+                c.Base=c.Last=v;
+            }
+        }
+        foreach(var c in channels.Values){
+            float target=c.Base*(percent/100f);
+            if(Math.Abs(target-c.Last)>0.00001f)c.Set(target);
+        }
+        return true;
+    }
+}

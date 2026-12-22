@@ -1,0 +1,31 @@
+# Earritating
+
+Run Earritating.exe in the same Windows session as Teams. Earritating adjusts local playback in the Windows Teams desktop app based on who is speaking.
+
+1. Join a call. Open People to expose more participant names, then leave the gallery visible or minimize the meeting with the compact view open.
+2. Set Default volume to 60% to leave room for quieter people. Participants marked Default follow it. Move an individual slider to save a custom level, for example 90% for a quiet speaker. Manual changes to the active slider apply immediately. Use Transition time to choose Instant through 2 seconds in 50 ms steps. The initial duration is 350 ms. Shorter times switch faster. Use the arrow keys to adjust one step at a time. Changes apply on the next speaker switch. A new speaker during the fade redirects it from the current level. Silence lets the fade finish and holds that level.
+3. Switch off Automatic volume to pause and restore the original playback levels. Earritating remembers this choice across restarts, including launches from the tray. Click Use default beside a person to forget their custom level. Closing normally sets Teams playback to 100% in Windows, even if you started lower or paused automatic volume. This leaves the system master volume and mute state unchanged.
+
+## Windows startup and tray
+
+The Earritating shortcut in your user Startup folder launches Earritating.exe with --tray when you sign in. Keep the executable at its current path. Use Start with Windows at the bottom of the mixer to turn this shortcut on or off. Changes take effect at your next Windows sign-in.
+
+Minimize hides the mixer while volume control continues. Click the purple waveform icon in the notification area (possibly under hidden icons) or launch Earritating.exe again to restore it. Right-click the icon to pause automatic volume or exit. The X button quits and sets Teams playback to 100%. Drag an edge to resize the window or double-click its title bar to maximize it. Keep on top saves immediately and applies when the mixer opens, including from the tray. Earritating saves this preference, the normal window size, position and maximized state locally in window.txt beside levels.txt. If the saved position is no longer reachable, the mixer opens on the primary screen. The switches show a colored track with the knob on the right when enabled.
+
+## How it works
+
+English Teams accessibility labels provide names from visible tiles, roster rows and speakers as they appear. The visible list clears after 15 seconds without a meeting. The transition time, default and individual adjustments persist across meetings and restarts in %LOCALAPPDATA%\Earritating\levels.txt. The file stores volume values and hashes of normalized display names. Someone who knows a name could match its hash. A renamed person may need a new adjustment. Participants who leave can remain listed. Identical display names share a slider.
+
+Windows Core Audio adjusts all active ms-teams playback sessions, including any other Teams audio they carry. A slider scales each session's existing level. 100% keeps it unchanged and 0% silences the mix while that name is active. The app does not change the system master volume, microphone, mute state or other callers' settings. It does not record audio or store plain-text names.
+
+Only one adjustment can apply at once. Teams can lag or retain a name during silence. Overlapping voices, shared sound and notifications receive the same adjustment. Until the first speaker is recognized the default applies. During silence, overlapping highlights or a missing label, Holding volume keeps the last selected level until a different speaker is detected. If the entire meeting disappears for 15 seconds, the app clears the last speaker and returns to the original level. The compact view supplies an explicit speaker label. In the restored gallery the mixer samples narrow strips of screen pixels along accessible video tile edges in memory. A tile needs the purple Teams highlight on at least three sides. No images are saved or transmitted. Covered tiles, other layouts, changed theme colors and screen sharing may prevent detection. Look for Gallery border in the status line. Move the mixer off the gallery or use the compact view if detection drops out.
+
+If Windows volume changes externally during an adjustment the mixer can pause. Check Windows Volume Mixer before re-enabling. Force-quitting, device removal or a crash can prevent restoration. In that case reset Teams manually in Windows Volume Mixer.
+
+## Build
+
+With the mixer closed, run .\Build.ps1 from this folder in Windows PowerShell. The build uses Mixer.cs, Gallery.cs, Levels.cs, Audio.cs and the installed .NET Framework compiler. Run .\Earritating.exe --check | Out-String for anonymous participant and playback counts.
+
+Run `.\tests\Run.ps1` to test settings persistence using temporary sample data. The optional earlier accessibility probe is in `tools\probe`.
+
+On first launch, Earritating imports the previous mixer settings from the TeamsSpeakerMixer folder in Local AppData if the Earritating folder does not exist.

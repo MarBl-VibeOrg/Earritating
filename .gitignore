@@ -1,0 +1,11 @@
+*.exe
+*.dll
+*.pdb
+*.lnk
+*.log
+*.user
+.vs/
+bin/
+obj/
+levels.txt*
+window.txt*
