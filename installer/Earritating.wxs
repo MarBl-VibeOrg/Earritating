@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Earritating" Language="1033" Version="$(var.AppVersion)"
+           Manufacturer="MarBl-VibeOrg" UpgradeCode="A63945EA-9C34-44D6-873A-88CEC1F83C93">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited"
+             Description="Earritating for Windows" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Earritating is installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Condition Message="Earritating requires 64-bit Windows 10 or later.">Installed OR (VersionNT64 AND WINMAJOR)</Condition>
+    <Property Id="WINMAJOR"><RegistrySearch Id="OperatingSystemMajor" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentMajorVersionNumber" Type="raw" Win64="yes" /></Property>
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="Earritating">
+            <Component Id="EarritatingFiles" Guid="6F9605A0-98C3-481A-AB37-5BAAC369EB56">
+              <File Id="AppExe" Source="Earritating.exe" />
+              <File Id="Guide" Source="README.md" />
+              <RegistryValue Root="HKCU" Key="Software\MarBl-VibeOrg\Earritating" Name="InstalledVersion"
+                             Type="string" Value="[ProductVersion]" KeyPath="yes" />
+              <Shortcut Id="AppLink" Directory="ProgramMenuFolder" Name="Earritating" Target="[#AppExe]"
+                        WorkingDirectory="INSTALLFOLDER" Description="Adjust Teams playback by speaker" />
+              <RemoveFolder Id="RemoveEmptyProgramsDirectory" Directory="ProgramsFolder" On="uninstall" />
+              <RemoveFolder Id="RemoveAppDirectory" Directory="INSTALLFOLDER" On="uninstall" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+    <Feature Id="Main" Title="Earritating" Level="1">
+      <ComponentRef Id="EarritatingFiles" />
+    </Feature>
+    <UI>
+      <UIRef Id="WixUI_InstallDir" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="10">NOT Installed</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="10">NOT Installed</Publish>
+    </UI>
+  </Product>
+</Wix>

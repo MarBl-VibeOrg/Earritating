@@ -1,6 +1,15 @@
 # Earritating
 
-Run Earritating.exe in the same Windows session as Teams. Earritating adjusts local playback in the Windows Teams desktop app based on who is speaking.
+Earritating adjusts local playback in the Windows Teams desktop app based on who is speaking.
+
+## Install on Windows
+
+1. Download the x64 MSI and its SHA-256 checksum from the [release page](https://github.com/MarBl-VibeOrg/Earritating/releases). Use Windows 10 or 11 x64 with .NET Framework 4.8 and the English Teams desktop app. The installer is unsigned. Check the file with `Get-FileHash .\Earritating-1.0.0-x64.msi` and compare it with the published checksum.
+2. If switching from a standalone copy, turn off **Start with Windows** in that copy and exit it first. Keep the existing settings folder. The installed copy uses the same preferences.
+3. Run the MSI. It installs only for your Windows user under `%LOCALAPPDATA%\Programs\Earritating` and adds a Start menu shortcut. Open **Earritating** from Start. Enable **Start with Windows** in the app if desired.
+4. Before uninstalling, turn off **Start with Windows** and exit Earritating. Remove it from Windows Settings under Apps. Preferences remain in `%LOCALAPPDATA%\Earritating`.
+
+## Use Earritating
 
 1. Join a call. Open People to expose more participant names, then leave the gallery visible or minimize the meeting with the compact view open.
 2. Set Default volume to 60% to leave room for quieter people. Participants marked Default follow it. Move an individual slider to save a custom level, for example 90% for a quiet speaker. Manual changes to the active slider apply immediately. Use Transition time to choose Instant through 2 seconds in 50 ms steps. The initial duration is 350 ms. Shorter times switch faster. Use the arrow keys to adjust one step at a time. Changes apply on the next speaker switch. A new speaker during the fade redirects it from the current level. Silence lets the fade finish and holds that level.
@@ -29,3 +38,19 @@ With the mixer closed, run .\Build.ps1 from this folder in Windows PowerShell. T
 Run `.\tests\Run.ps1` to test settings persistence using temporary sample data. The optional earlier accessibility probe is in `tools\probe`.
 
 On first launch, Earritating imports the previous mixer settings from the TeamsSpeakerMixer folder in Local AppData if the Earritating folder does not exist.
+
+## Build the MSI
+
+Use a clean checkout on Windows with Windows PowerShell or PowerShell 7. Download the [WiX 3.14.1 package from NuGet](https://www.nuget.org/packages/wix/3.14.1) and extract it outside the checkout. For example, from the repository root in PowerShell 7 run the following commands.
+
+```powershell
+$dir = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+New-Item -ItemType Directory -Path $dir | Out-Null
+$zip = Join-Path $dir 'wix.zip'
+Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/wix/3.14.1/wix.3.14.1.nupkg' -OutFile $zip
+if ((Get-FileHash $zip).Hash -ne '15D50463C73DCE31FBEA5440AC33AF47E92D54D4188166D207E9E39577B8FE0F') { throw 'WiX package checksum mismatch' }
+Expand-Archive $zip -DestinationPath "$dir\wix"
+.\installer\Build.ps1 -WixTools "$dir\wix\tools" -Version 1.0.0
+```
+
+The script runs the settings tests, compiles the app and builds the MSI under `bin`. The Windows Installer service must be available for validation. ICE91 warnings for the two per-user files are expected. Increment the three-part version for each new release.
