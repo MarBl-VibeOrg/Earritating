@@ -13,6 +13,8 @@ using C = System.Windows.Automation.ControlType;
 
 [assembly: System.Reflection.AssemblyTitle("Earritating")]
 [assembly: System.Reflection.AssemblyProduct("Earritating")]
+[assembly: System.Reflection.AssemblyVersion("1.0.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.1.0")]
 class Probe {
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
     static readonly Regex Speaking = new Regex(@"^([^\r\n]{1,150}?) is speaking[.]?$",RegexOptions.IgnoreCase);
@@ -224,22 +226,6 @@ class MixerWindow : Form {
         }
     }
     NotifyIcon tray;
-    [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
-    static Icon MixerIcon(){
-        using(var bmp=new Bitmap(64,64)){
-            using(var g=Graphics.FromImage(bmp)){
-                g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                using(var b=new SolidBrush(Accent))g.FillEllipse(b,0,0,63,63);
-                using(var pen=new Pen(Color.White,6)){
-                    pen.StartCap=pen.EndCap=System.Drawing.Drawing2D.LineCap.Round;
-                    int[] heights={7,15,10,18,6};
-                    for(int i=0;i<5;i++)g.DrawLine(pen,12+i*10,32-heights[i],12+i*10,32+heights[i]);
-                }
-            }
-            var handle=bmp.GetHicon();
-            try{return (Icon)Icon.FromHandle(handle).Clone();}finally{DestroyIcon(handle);}
-        }
-    }
     Rectangle lastNormal;
     static readonly string placementFile=System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Levels.FileName),"window.txt");
     void SaveWindow(){
@@ -320,7 +306,7 @@ class MixerWindow : Form {
     }
     void SetupTray(bool hidden){
         LoadWindow(hidden);
-        Icon=MixerIcon();
+        Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         var menu=new ContextMenuStrip();
         menu.Items.Add("Open mixer",null,delegate{RestoreWindow();});
         var enabled=menu.Items.Add("Automatic volume",null,delegate{auto.Checked=!auto.Checked;}) as ToolStripMenuItem;

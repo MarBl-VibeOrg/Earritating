@@ -4,8 +4,8 @@ Earritating adjusts local playback in the Windows Teams desktop app based on who
 
 ## Install on Windows
 
-1. Download the x64 MSI and its SHA-256 checksum from the [release page](https://github.com/MarBl-VibeOrg/Earritating/releases). Use Windows 10 or 11 x64 with .NET Framework 4.8 and the English Teams desktop app. The installer is unsigned. Check the file with `Get-FileHash .\Earritating-1.0.0-x64.msi` and compare it with the published checksum.
-2. If switching from a standalone copy, turn off **Start with Windows** in that copy and exit it first. Keep the existing settings folder. The installed copy uses the same preferences.
+1. Download the x64 MSI and find its SHA-256 checksum from the [release page](https://github.com/MarBl-VibeOrg/Earritating/releases). Use Windows 10 or 11 x64 with .NET Framework 4.8 and the English Teams desktop app. The installer is unsigned. Check the file with `Get-FileHash .\Earritating-1.0.1-x64.msi` and compare it with the published checksum.
+2. For an MSI upgrade, exit Earritating from the tray and run the new MSI without uninstalling. If switching from a standalone copy, turn off **Start with Windows** in that copy and exit it first. Keep the existing settings folder. The installed copy uses the same preferences.
 3. Run the MSI. It installs only for your Windows user under `%LOCALAPPDATA%\Programs\Earritating` and adds a Start menu shortcut. Open **Earritating** from Start. Enable **Start with Windows** in the app if desired.
 4. Before uninstalling, turn off **Start with Windows** and exit Earritating. Remove it from Windows Settings under Apps. Preferences remain in `%LOCALAPPDATA%\Earritating`.
 
@@ -50,7 +50,7 @@ $zip = Join-Path $dir 'wix.zip'
 Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/wix/3.14.1/wix.3.14.1.nupkg' -OutFile $zip
 if ((Get-FileHash $zip).Hash -ne '15D50463C73DCE31FBEA5440AC33AF47E92D54D4188166D207E9E39577B8FE0F') { throw 'WiX package checksum mismatch' }
 Expand-Archive $zip -DestinationPath "$dir\wix"
-.\installer\Build.ps1 -WixTools "$dir\wix\tools" -Version 1.0.0
+.\installer\Build.ps1 -WixTools "$dir\wix\tools" -Version 1.0.1
 ```
 
-The script runs the settings tests, compiles the app and builds the MSI under `bin`. The Windows Installer service must be available for validation. ICE91 warnings for the two per-user files are expected. Increment the three-part version for each new release.
+The script runs the settings tests, compiles the app and builds the MSI under `bin`. The Windows Installer service must be available for validation. ICE91 warnings for the two per-user files are expected. For a new release, update both version attributes in Mixer.cs and the installer version together. The MSI build checks the binary version and assigns one product code per version.
