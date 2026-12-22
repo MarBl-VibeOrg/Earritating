@@ -66,3 +66,7 @@ Expand-Archive $zip -DestinationPath "$dir\wix"
 ```
 
 The script runs the settings tests, compiles the app and builds the MSI under `bin`. The Windows Installer service must be available for validation. ICE91 warnings for the two per-user files are expected. For a new release, update both version attributes in Mixer.cs and the installer version together. The MSI build checks the binary version and assigns one product code per version.
+
+## License
+
+Earritating is available under the [MIT License](LICENSE).
