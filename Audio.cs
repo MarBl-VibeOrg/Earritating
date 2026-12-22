@@ -91,29 +91,41 @@ class Mixer {
     public bool NeedsRestore {get{Expire();return pending.Count!=0;}}
     void Remember(Channel c){
         if(!c.Changed)return;
-        Expire();
-        pending.RemoveAll(p=>p.Id==c.Device.Id);
-        if(pending.Count>=32)pending.RemoveAt(0);
-        pending.Add(new Pending{Id=c.Device.Id,SessionKey=c.Device.SessionKey,Base=c.Base,Last=c.Last,Time=now()});
+        Remember(c.Device,c.Base,c.Last);
     }
-    Pending Match(Audio d,List<Audio> devices){
+    void Remember(Audio device,float baseline,float last){
+        Expire();
+        pending.RemoveAll(p=>p.Id==device.Id);
+        if(pending.Count>=32)pending.RemoveAt(0);
+        pending.Add(new Pending{Id=device.Id,SessionKey=device.SessionKey,Base=baseline,Last=last,Time=now()});
+    }
+    static bool Same(float a,float b){return Math.Abs(a-b)<0.0001f;}
+    // Delay admitting ambiguous replacements. Otherwise Apply would scale
+    // the already attenuated level again and hide the original baseline.
+    bool Ambiguous(Audio d,List<Audio> devices,float level){
+        if(String.IsNullOrEmpty(d.SessionKey))return false;
+        bool parallel=devices.Count(a=>a.SessionKey==d.SessionKey)>1;
+        return pending.Any(p=>p.SessionKey==d.SessionKey && !devices.Any(a=>a.Id==p.Id)
+            && (parallel || Same(p.Last,level)));
+    }
+    Pending Match(Audio d,List<Audio> devices,float level){
         var exact=pending.Find(p=>p.Id==d.Id);
         if(exact!=null || String.IsNullOrEmpty(d.SessionKey))return exact;
-        // Instance IDs can change on reconnect. Never guess between parallel sessions.
-        var matches=pending.Where(p=>p.SessionKey==d.SessionKey).ToArray();
-        if(matches.Length!=1 || devices.Count(a=>a.SessionKey==d.SessionKey)!=1 ||
-           devices.Any(a=>a.Id==matches[0].Id))return null;
+        if(devices.Count(a=>a.SessionKey==d.SessionKey)!=1)return null;
+        var matches=pending.Where(p=>p.SessionKey==d.SessionKey && Same(p.Last,level)).ToArray();
+        if(matches.Length!=1 || devices.Any(a=>a.Id==matches[0].Id))return null;
         return matches[0];
     }
     public void RestoreReturning(IEnumerable<Audio> devices){
         Expire();
         var list=devices.ToList();
         foreach(var d in list){
-            var levels=Match(d,list);
-            if(levels==null)continue;
+            if(!pending.Any(p=>p.Id==d.Id || (d.SessionKey!=null && p.SessionKey==d.SessionKey)))continue;
             try{
                 float current;d.Volume.Get(out current);
-                if(Math.Abs(current-levels.Last)<0.0001f){
+                var levels=Match(d,list,current);
+                if(levels==null)continue;
+                if(Same(current,levels.Last)){
                     var context=Guid.Empty;
                     d.Volume.Set(levels.Base,ref context);
                 }
@@ -122,10 +134,24 @@ class Mixer {
         }
     }
     public int Count {get{return channels.Values.Count(c=>!c.Unavailable);}}
+    public bool WaitingForIdentity {get;private set;}
     public void Discover(List<Audio> list){
         Expire();
+        WaitingForIdentity=false;
+        // Evaluate all retiring handles against the same snapshot. Two
+        // different baselines can both have been adjusted to zero.
+        var waiting=new HashSet<string>(pending.Select(p=>p.SessionKey));
         foreach(var key in channels.Keys.Except(list.Select(x=>x.Id)).ToArray()){
-            try{Restore(channels[key]);}catch(COMException){Remember(channels[key]);}
+            var gone=channels[key];
+            try{
+                // Windows can copy the adjusted level to a replacement while
+                // the retired handle is still writable.
+                bool replaced=gone.Changed && !String.IsNullOrEmpty(gone.Device.SessionKey) &&
+                    !waiting.Contains(gone.Device.SessionKey) &&
+                    list.Any(d=>d.SessionKey==gone.Device.SessionKey && !channels.ContainsKey(d.Id));
+                float last=gone.Last;
+                if(Restore(gone) && replaced)Remember(gone.Device,gone.Base,last);
+            }catch(COMException){Remember(gone);}
             channels.Remove(key);
         }
         foreach(var d in list){
@@ -138,27 +164,32 @@ class Mixer {
             c=new Channel{Device=d};
             try{
                 c.Last=c.Base=c.Read();
-                var levels=Match(d,list);
+                var levels=Match(d,list,c.Last);
                 if(levels!=null){
                     // Respect external changes made while the endpoint was absent.
-                    if(Math.Abs(c.Last-levels.Last)<0.0001f){
+                    if(Same(c.Last,levels.Last)){
                         c.Base=levels.Base;c.Changed=true;
                     }
                     pending.Remove(levels);
+                }else if(Ambiguous(d,list,c.Last)){
+                    WaitingForIdentity=true;
+                    continue;
                 }
                 channels.Add(d.Id,c);
             }
             catch(COMException){ /* Retry on the next scan. */ }
         }
     }
-    static void Restore(Channel c){
-        if(c.Changed && Math.Abs(c.Read()-c.Last)<0.0001f)c.Set(c.Base);
+    static bool Restore(Channel c){
+        bool restore=c.Changed && Same(c.Read(),c.Last);
+        if(restore)c.Set(c.Base);
         c.Changed=false;
+        return restore;
     }
     public bool Release(){
         bool ok=true;
         foreach(var c in channels.Values)try{Restore(c);}catch(COMException){Remember(c);ok=false;}
-        channels.Clear();return ok;
+        WaitingForIdentity=false;channels.Clear();return ok;
     }
     public bool FullVolumeOnExit(Func<List<Audio>> find){
         bool ok=true;

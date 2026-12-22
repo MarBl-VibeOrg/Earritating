@@ -57,7 +57,7 @@ static class RegressionTests {
         var dest=Directory.CreateDirectory(Path.Combine(dir,"current")).FullName;
         File.WriteAllText(Path.Combine(old,"levels.txt"),"default=15");
         File.WriteAllText(Path.Combine(old,"window.txt"),"1,2,900,800,0,0");
-        File.WriteAllText(Path.Combine(dest,"levels.txt"),"default=70");
+        File.WriteAllText(Path.Combine(dest,"levels.txt"),"default=70\n");
         File.WriteAllText(Path.Combine(dest,"window.txt.migrating"),"partial");
         Levels.Migrate(old,dest);
         Require(new Levels(Path.Combine(dest,"levels.txt")).Default==70,"Overwrote current levels");
@@ -88,7 +88,7 @@ static class RegressionTests {
     }
     static void Recovery(string dir){
         string file=Path.Combine(dir,"broken.txt"),old=Path.Combine(dir,"old.txt");
-        File.WriteAllText(old,"default=41");
+        File.WriteAllText(old,"default=41\n");
         File.WriteAllText(file,"default=");
         var pref=new Levels(file,old);
         Require(pref.Recovered && !pref.RecoveryUnsaved && pref.Default==41,"Truncated migration");
@@ -100,7 +100,7 @@ static class RegressionTests {
         Require(pref.Recovered && pref.Get("Alice")==0 && !pref.Automatic && pref.Default==57,"Valid records discarded");
         Require(!new Levels(file,old).Recovered,"Recovery repeated");
         File.WriteAllText(file,"");
-        Require(new Levels(file).Default==100,"No fallback for empty file");
+        Require(new Levels(file).Default==57,"Empty file lost the last good copy");
     }
     static void Detection(string dir){
         var prefs=new Levels(Path.Combine(dir,"detection.txt")){Automatic=false};
@@ -147,7 +147,23 @@ static class RegressionTests {
             show(next);show(next);show(new Probe());show(next);show(next);
             Require(suspended(),"Changed handle or failed scan counted as stable");
             show(next);
-            Require(!(bool)t.GetField("multipleCalls",Private).GetValue(form) && active()=="","Did not resume cleanly");
+            Require(!suspended() && active()=="","Did not resume cleanly");
+            show(overlap);
+            var pair=new Probe{MainCall=(IntPtr)1,Name="Solo"};pair.FinishScan(1,1,1,0);
+            for(int i=1;i<=3;i++){pair.CompactCall=(IntPtr)(20+i);show(pair);}
+            Require(suspended() && rows.Count==0,"Changing compact handles accepted");
+            show(pair);show(pair);
+            Require(!suspended() && active()=="Solo","Stable window pair rejected");
+            pair.CompactCall=(IntPtr)30;pair.Name="";show(pair);
+            Require(active()=="Solo","Recreated compact view broke stable main call");
+            show(overlap);show(miss);show(miss);
+            Require(suspended(),"Brief gap cleared overlap");
+            show(miss);Require(!suspended() && rows.Count==0,"Empty meeting left suspension active");
+            var mini=new Probe{Valid=true,CompactCall=(IntPtr)41,Name="Muted"};show(mini);
+            t.GetMethod("SetPerson",Private).Invoke(form,new object[]{"Muted",0});
+            mini.Name="";show(mini);Require(active()=="Muted","Lost speaker on same compact handle");
+            mini.CompactCall=(IntPtr)42;show(mini);
+            Require(active()=="" && rows.Count==0,"Muted speaker carried across compact meetings");
         }
     }
     static void ChangedInstance(){
@@ -172,7 +188,7 @@ static class RegressionTests {
         changed.RestoreReturning(new[]{one,new Audio{Id="b",SessionKey="usb",Volume=b}});
         Require(a.Volume==0.4f && b.Volume==0.4f && changed.NeedsRestore,"Ambiguous restoration");
         a.Volume=0.65f;changed.RestoreReturning(new[]{one});
-        Require(a.Volume==0.65f && !changed.NeedsRestore,"Recreated session manual override");
+        Require(a.Volume==0.65f && changed.NeedsRestore,"Recreated session manual override");
         long clock=0;
         var bounded=new Mixer(()=>clock);
         for(int i=0;i<33;i++){
@@ -188,6 +204,48 @@ static class RegressionTests {
         bounded.Discover(new List<Audio>{new Audio{Id="1",Volume=first}});bounded.Apply(100);
         Require(first.Volume==0,"Expired restore applied");
     }
+    static void AmbiguousReconnect(){
+        foreach(int percent in new[]{0,50})foreach(bool paused in new[]{true,false})
+        foreach(bool unavailable in new[]{false,true}){
+            var mixer=new Mixer();
+            var original=new Fake();
+            var old=new Audio{Id="old",SessionKey="usb",Volume=original};
+            mixer.Discover(new List<Audio>{old});mixer.Apply(percent);
+            original.ReadError=true;mixer.Discover(new List<Audio>());
+            var device=new Fake{Volume=original.Volume};
+            var sibling=new Fake{Volume=0.65f};
+            var replacement=new Audio{Id="new",SessionKey="usb",Volume=device};
+            var other=new Audio{Id="sibling",SessionKey="usb",Volume=sibling};
+            var both=new List<Audio>{replacement,other};
+            if(paused){
+                mixer.RestoreReturning(both);
+                mixer.RestoreReturning(new[]{other});
+                Require(mixer.NeedsRestore && sibling.Volume==0.65f,"Sibling consumed pending restoration");
+                original.ReadError=false;mixer.RestoreReturning(new[]{old});
+                Require(original.Volume==0.8f && !mixer.NeedsRestore,"Exact return lost after sibling");
+            }else{
+                mixer.Discover(both);mixer.Apply(percent);
+                Require(device.Volume==original.Volume && sibling.Volume==0.65f,"Adjusted an ambiguous session");
+                sibling.ReadError=unavailable;
+                mixer.Discover(new List<Audio>{replacement});mixer.Apply(100);
+                Require(device.Volume==0.8f && !mixer.NeedsRestore && !mixer.WaitingForIdentity,"Did not retry after ambiguity cleared");
+            }
+        }
+        var competing=new Mixer();var muted=new Fake{Volume=0};
+        competing.Discover(new List<Audio>{
+            new Audio{Id="left",SessionKey="usb",Volume=new Fake()},
+            new Audio{Id="right",SessionKey="usb",Volume=new Fake{Volume=0.6f}}});
+        competing.Apply(0);
+        competing.Discover(new List<Audio>{new Audio{Id="replacement",SessionKey="usb",Volume=muted}});
+        competing.Apply(100);
+        Require(muted.Volume==0 && competing.Count==0 && competing.WaitingForIdentity,"Guessed between two possible baselines");
+        var direct=new Mixer();var before=new Fake();var after=new Fake{Volume=0.4f};
+        direct.Discover(new List<Audio>{new Audio{Id="old",SessionKey="usb",Volume=before}});
+        direct.Apply(50);
+        direct.Discover(new List<Audio>{new Audio{Id="new",SessionKey="usb",Volume=after}});
+        direct.Apply(100);
+        Require(before.Volume==0.8f && after.Volume==0.8f,"Writable retired handle lost replacement baseline");
+    }
     static void Prefix(string dir){
         string file=Path.Combine(dir,"prefix.txt");
         File.WriteAllText(file,"default=50\ntransitionMs=350\nautomatic=0\n");
@@ -201,6 +259,32 @@ static class RegressionTests {
             Require(levels.Recovered && !levels.Automatic && !new Levels(file).Recovered,"Valid-looking prefix accepted");
         }
         Require(Directory.GetFiles(dir,"prefix.txt.corrupt-*").Length==4,"Missing backup");
+    }
+    static void PartialRecords(string dir){
+        string file=Path.Combine(dir,"partial.txt");
+        var original=new Levels(file){Default=62};original.Set("Test",45);original.Save();
+        string saved=File.ReadAllText(file);
+        // Exercise every possible cut, including both bytes in CRLF.
+        foreach(bool mirror in new[]{true,false})for(int length=0;length<saved.Length;length++){
+            if(mirror)File.WriteAllText(file+".lastgood",saved);
+            else File.Delete(file+".lastgood");
+            File.WriteAllText(file,saved.Substring(0,length));
+            var recovered=new Levels(file);
+            Require(recovered.Recovered && !recovered.Automatic,"Truncation re-enabled automation");
+            Require(recovered.Get("Test")==45 || (!mirror && recovered.Get("Test")==null),"Truncated participant saved");
+            Require(recovered.Default==62 || (!mirror && recovered.Default==100),"Truncated default saved");
+        }
+        original.Save();
+        string prefix=saved.Substring(0,saved.IndexOf("=45")+2);
+        File.WriteAllText(file,prefix);
+        var repaired=new Levels(file);
+        Require(repaired.Recovered && !repaired.Automatic && new Levels(file).Get("Test")==45,"Lost backed up volume");
+        File.WriteAllText(file+".lastgood",prefix);
+        File.WriteAllText(file,prefix);
+        repaired=new Levels(file);
+        Require(repaired.Default==62 && repaired.Get("Test")==null && new Levels(file).Get("Test")==null,"Partial digit persisted");
+        File.WriteAllText(file,"default=5");
+        Require(new Levels(file).Default==100,"Incomplete default trusted");
     }
     static void Participants(string dir){
         var prefs=new Levels(Path.Combine(dir,"people.txt")){Automatic=false};
@@ -219,10 +303,44 @@ static class RegressionTests {
             show(new Probe{Valid=true,Name="Alex, Guest"});
             Require(rows.Count==2 && read("Alex, Guest")==20 && read("Alex")==75,"Distinct names confused");
             show(new Probe{ConfirmedEnd=true});
+            show(roster);set("Alex, Guest",20);
+            var promo=new Probe{Valid=true};promo.Roster.Add("Alex, Presenter");show(promo);set("Alex, Presenter",30);
+            show(new Probe{Valid=true,Name="Alex"});
+            Require(read("Alex")==30 && prefs.Get("Alex")==75,"Multiple role edits discarded");
+            show(new Probe{Valid=true,Name="Alex, Presenter"});
+            Require(read("Alex")==20 && read("Alex, Presenter")==30,"Independent role edits lost");
+            set("Alex",48);show(promo);
+            Require(read("Alex")==48,"Provisional edit replaced confirmed edit");
+            show(new Probe{ConfirmedEnd=true});
             var call=new Probe{Valid=true,Name=" Sam  A "};
             call.People.Add("Sam A");call.Roster.Add("Sam   A");
             show(call);set("Sam A",33);show(new Probe{Valid=true,Name="Sam A"});
             Require(rows.Count==1 && read("Sam A")==33 && new Levels(Path.Combine(dir,"people.txt")).Get("Sam  A")==33,"Whitespace split participant");
+        }
+    }
+    static void LiveControls(string dir){
+        var prefs=new Levels(Path.Combine(dir,"live.txt")){Automatic=true,Default=75,TransitionMs=0};
+        prefs.Set("Quiet",0);
+        var device=new Fake();
+        var found=new List<Audio>{new Audio{Id="live",Volume=device}};
+        using(var form=new MixerWindow(prefs,false,false,includeInactive=>found)){
+            Action<Probe> show=p=>typeof(MixerWindow).GetMethod("Display",Private).Invoke(form,new object[]{p});
+            var muted=new Probe{Valid=true,CompactCall=(IntPtr)12,Name="Quiet"};
+            show(muted);Require(device.Volume==0,"Automatic test did not mute");
+            show(new Probe{Valid=true,CompactCall=(IntPtr)13});
+            Require(device.Volume==0.6f,"Replacement compact call inherited mute");
+            show(muted);show(new Probe{MultipleCalls=true});
+            Require(device.Volume==0.8f,"Shared audio not released");
+            for(int i=0;i<4;i++){
+                show(new Probe{Valid=true,MainCall=(IntPtr)20,CompactCall=(IntPtr)(30+i),Name="Quiet"});
+                Require(device.Volume==0.8f,"Unstable pair changed volume");
+            }
+            show(muted);show(muted);Require(device.Volume==0.8f,"Resumed too early");
+            show(muted);Require(device.Volume==0,"Stable compact view failed to resume");
+            show(new Probe{MultipleCalls=true});
+            for(int i=0;i<3;i++)show(new Probe{MissingControls=true});
+            show(muted);Require(device.Volume==0,"Ended overlap blocked next call");
+            show(new Probe{ConfirmedEnd=true});Require(device.Volume==0.8f,"Meeting end failed to restore");
         }
     }
     static void Shortcut(string dir){
@@ -242,6 +360,8 @@ static class RegressionTests {
             Meeting(dir);Headset();Migration(dir);Shortcut(dir);
             Reconnect();Recovery(dir);Detection(dir);
             ChangedInstance();Prefix(dir);Participants(dir);
+            AmbiguousReconnect();PartialRecords(dir);LiveControls(dir);
+            Console.WriteLine("Passed: ambiguous reconnect, compact identity, paired scans, overlapping calls ending, role edits and partial records.");
             Console.WriteLine("Passed: recreated sessions, restore limits, incomplete settings, stable resumption, provisional edits and whitespace.");
             Console.WriteLine("Passed: reconnect at zero/half level, scan gaps, settings recovery, role-like names, concurrent calls.");
         }

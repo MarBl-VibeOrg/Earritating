@@ -34,34 +34,53 @@ class Levels {
         File.WriteAllText(done,"1");
     }
     public Levels(string file,string legacy=null){
-        path=file;
+        path=Path.GetFullPath(file);
         if(!File.Exists(path))return;
         string text=File.ReadAllText(path);
-        var records=new List<string>();
-        using(var reader=new StringReader(text)){
-            string line;
-            while((line=reader.ReadLine())!=null)records.Add(line);
+        if(Read(text))return;
+        Recovered=true;
+        // A backup is usable only if it is complete and agrees with the
+        // surviving prefix. Never merge stale rows into unrelated settings.
+        bool restored=false;
+        if(File.Exists(path+".lastgood")){
+            try{
+                string copy=File.ReadAllText(path+".lastgood");
+                if(copy.StartsWith(text,StringComparison.Ordinal)){
+                    Reset();
+                    restored=Read(copy);
+                }
+            }catch(IOException){}catch(UnauthorizedAccessException){}
         }
-        var lines=records.ToArray();
+        if(!restored){
+            Reset();
+            if(ReadEntries(CompleteLines(text))==0 && legacy!=null && File.Exists(legacy)){
+                try{ReadEntries(CompleteLines(File.ReadAllText(legacy)));}
+                catch(IOException){}catch(UnauthorizedAccessException){}
+            }
+        }
+        Automatic=false;
+        RecoveryUnsaved=true;
+        try{Save();}catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+    void Reset(){
+        values.Clear();Default=100;TransitionMs=350;Automatic=false;
+    }
+    static string[] CompleteLines(string text){
+        // An unterminated numeric value might be only the first digit.
+        int end=text.LastIndexOf('\n');
+        if(end<0)return new string[0];
+        return text.Substring(0,end).Split('\n').Select(line=>line.TrimEnd('\r')).ToArray();
+    }
+    bool Read(string text){
+        if(!text.EndsWith("\n",StringComparison.Ordinal))return false;
+        var lines=CompleteLines(text);
         bool framed=lines.Length>0 && lines[0]=="format=2";
         bool complete=framed && lines.Length>=5 && lines[lines.Length-1]=="complete="+(lines.Length-2);
         if(complete)lines=lines.Skip(1).Take(lines.Length-2).ToArray();
         int valid=ReadEntries(lines);
         bool globals=lines.Length>=3 && lines[0].StartsWith("default=") &&
             lines[1].StartsWith("transitionMs=") && lines[2].StartsWith("automatic=");
-        if(valid==lines.Length && globals && (!framed || complete) &&
-            lines.Length==values.Count+3 && text.EndsWith("\n"))return;
-        Recovered=true;
-        if(valid==0 && legacy!=null && File.Exists(legacy)){
-            try{ReadEntries(File.ReadAllLines(legacy));}
-            catch(IOException){}
-            catch(UnauthorizedAccessException){}
-        }
-        // A legacy file without the switch is indistinguishable from a truncated one.
-        Automatic=false;
-        // Retain the original bytes even when only one record was truncated.
-        RecoveryUnsaved=true;
-        try{Save();}catch(IOException){}catch(UnauthorizedAccessException){}
+        return valid==lines.Length && globals && (!framed || complete) && lines.Length==values.Count+3;
     }
     int ReadEntries(string[] lines){
         int valid=0;
@@ -95,10 +114,17 @@ class Levels {
         foreach(var pair in values)lines.Add(pair.Key+"="+pair.Value);
         lines.Add("complete="+lines.Count);
         lines.Insert(0,"format=2");
-        string temp=path+".new";
-        File.WriteAllLines(temp,lines);
-        if(File.Exists(path))File.Replace(temp,path,RecoveryUnsaved?path+".corrupt-"+Guid.NewGuid().ToString("N"):null);
-        else File.Move(temp,path);
+        Write(path,lines,RecoveryUnsaved?path+".corrupt-"+Guid.NewGuid().ToString("N"):null);
         RecoveryUnsaved=false;
+        // The primary save already succeeded. A missing mirror must not
+        // prevent recovery from complete records in the primary file.
+        try{Write(path+".lastgood",lines,null);}
+        catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+    static void Write(string file,List<string> lines,string backup){
+        string temp=file+".new";
+        File.WriteAllLines(temp,lines);
+        if(File.Exists(file))File.Replace(temp,file,backup);
+        else File.Move(temp,file);
     }
 }

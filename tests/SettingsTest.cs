@@ -30,6 +30,6 @@ class SettingsTest {
                 }
             }
             Console.WriteLine("Passed: legacy settings, Automatic volume off and on, saved levels and duration.");
-        } finally {File.Delete(file);}
+        } finally {File.Delete(file);File.Delete(file+".lastgood");}
     }
 }

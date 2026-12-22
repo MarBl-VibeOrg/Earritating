@@ -13,8 +13,8 @@ using C = System.Windows.Automation.ControlType;
 
 [assembly: System.Reflection.AssemblyTitle("Earritating")]
 [assembly: System.Reflection.AssemblyProduct("Earritating")]
-[assembly: System.Reflection.AssemblyVersion("1.0.4.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.4.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.5.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.5.0")]
 class Probe {
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
     static readonly Regex Speaking = new Regex(@"^([^\r\n]{1,150}?) is speaking[.]?$",RegexOptions.IgnoreCase);
@@ -496,12 +496,14 @@ class MixerWindow : Form {
     readonly ToolTip fullNameTip=new ToolTip();
     bool meeting,closing,multipleCalls;
     int missingScans,singleScans;
-    IntPtr candidateCall;
-    readonly Dictionary<string,int?> provisional=new Dictionary<string,int?>(StringComparer.OrdinalIgnoreCase);
+    IntPtr candidateCall,candidateCompact;
+    // Keep each raw label until the meeting ends. If two roles resolve to
+    // one name, the latest edit wins until more specific evidence arrives.
+    readonly List<KeyValuePair<string,int?>> provisional=new List<KeyValuePair<string,int?>>();
     readonly HashSet<string> edited=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     readonly HashSet<string> knownNames=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     readonly HashSet<string> rosterLabels=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-    IntPtr mainCall;
+    IntPtr mainCall,compactCall;
     readonly SpeakerFade fade=new SpeakerFade();
     readonly Stopwatch elapsed=new Stopwatch();
     readonly System.Windows.Forms.Timer fadeTimer=new System.Windows.Forms.Timer{Interval=15};
@@ -511,14 +513,16 @@ class MixerWindow : Form {
     }
     int? EffectiveLevel(string name){
         if(!edited.Contains(name)){
-            var matches=provisional.Where(p=>String.Equals(Probe.ResolveName(p.Key,knownNames),name,StringComparison.OrdinalIgnoreCase)).ToArray();
-            if(matches.Length==1)return matches[0].Value;
+            foreach(var entry in provisional)
+                if(String.Equals(Probe.ResolveName(entry.Key,knownNames),name,StringComparison.OrdinalIgnoreCase))
+                    return entry.Value;
         }
         return settings.Get(name);
     }
     void SetPerson(string name,int? value){
         if(!knownNames.Contains(name) && Probe.Role.IsMatch(name)){
-            provisional[name]=value;
+            provisional.RemoveAll(entry=>String.Equals(entry.Key,name,StringComparison.OrdinalIgnoreCase));
+            provisional.Insert(0,new KeyValuePair<string,int?>(name,value));
             saveState.Text="For this meeting only";
         }else{
             edited.Add(name);
@@ -528,7 +532,9 @@ class MixerWindow : Form {
         rows[name].RefreshLevel(value,settings.Default);
         UpdateVolume();
     }
-    public MixerWindow(Levels initial,bool hidden=false,bool useTray=true){
+    readonly Func<bool,List<Audio>> findSessions;
+    public MixerWindow(Levels initial,bool hidden=false,bool useTray=true,Func<bool,List<Audio>> discover=null){
+        findSessions=discover??Audio.Find;
         settings=initial;
         using(var g=Graphics.FromHwnd(IntPtr.Zero))scale=g.DpiX/96f;
         SuspendLayout();DoubleBuffered=true;
@@ -620,7 +626,7 @@ class MixerWindow : Form {
             if(useTray){RememberBounds();SaveWindow();}
             closing=true;
             fadeTimer.Stop();
-            if(!mixer.FullVolumeOnExit(()=>Audio.Find(true)))
+            if(!mixer.FullVolumeOnExit(()=>findSessions(true)))
                 MessageBox.Show("Could not confirm 100% for every Teams playback session. Check Windows Volume Mixer.");
         };
         var timer=new System.Windows.Forms.Timer{Interval=300};
@@ -645,7 +651,7 @@ class MixerWindow : Form {
         if(closing)return;
         if((!meeting || !auto.Checked) && mixer.NeedsRestore && scan.ElapsedMilliseconds>1800){
             scan.Restart();
-            try{mixer.RestoreReturning(Audio.Find(true));}catch(COMException){}
+            try{mixer.RestoreReturning(findSessions(true));}catch(COMException){}
         }
         if(!auto.Checked){output.Text=warning==""?"Paused   /   Original Teams volume":warning;return;}
         if(multipleCalls){
@@ -654,7 +660,7 @@ class MixerWindow : Form {
         }
         try{
             if(resetPending || scan.ElapsedMilliseconds>1800){
-                resetPending=false;scan.Restart();mixer.Discover(meeting?Audio.Find():new List<Audio>());
+                resetPending=false;scan.Restart();mixer.Discover(meeting?findSessions(false):new List<Audio>());
             }
             int target=!meeting?100:active==""?settings.Default:rows[active].Level.Value;
             if(!meeting || mixer.Count==0 || target!=fade.Target){
@@ -672,7 +678,8 @@ class MixerWindow : Form {
                 warning="Paused after a manual volume change. Re-enable to resume.";
                 auto.Checked=false;return;
             }
-            output.Text=mixer.Count==0?"Waiting for Teams playback":String.Format("{0:0}% of original volume    /    {1} active Teams session{2}",fade.Current,mixer.Count,mixer.Count==1?"":"s");
+            output.Text=mixer.WaitingForIdentity?"Unclear audio match. Check Windows Volume Mixer.":
+                mixer.Count==0?"Waiting for Teams playback":String.Format("{0:0}% of original volume    /    {1} active Teams session{2}",fade.Current,mixer.Count,mixer.Count==1?"":"s");
         }catch(COMException){
             fadeTimer.Stop();fade.Reset(100);
             scan.Restart();
@@ -689,21 +696,24 @@ class MixerWindow : Form {
         missingScans=p.MissingControls?Math.Min(missingScans+1,3):0;
         if(p.MultipleCalls)multipleCalls=true;
         if(multipleCalls){
-            IntPtr handle=p.MainCall!=IntPtr.Zero?p.MainCall:p.CompactCall;
-            if(p.ConfirmedEnd)multipleCalls=false;
-            else if(p.Valid && !p.MultipleCalls && handle!=IntPtr.Zero){
-                singleScans=handle==candidateCall?singleScans+1:1;
-                candidateCall=handle;
+            if(p.ConfirmedEnd || missingScans>=3)multipleCalls=false;
+            else if(p.Valid && !p.MultipleCalls && (p.MainCall!=IntPtr.Zero || p.CompactCall!=IntPtr.Zero)){
+                singleScans=p.MainCall==candidateCall && p.CompactCall==candidateCompact?singleScans+1:1;
+                candidateCall=p.MainCall;candidateCompact=p.CompactCall;
                 if(singleScans>=3)multipleCalls=false;
             }else singleScans=0;
             if(!multipleCalls)singleScans=0;
             else p=new Probe{State="Waiting for one stable call"};
         }
         p.Name=Levels.Normalize(p.Name);
-        // Compact windows can come and go during one call. Only compare main windows.
-        bool replaced=p.Valid && p.MainCall!=IntPtr.Zero && mainCall!=IntPtr.Zero && p.MainCall!=mainCall;
+        // A stable main window takes precedence over compact view recreation.
+        // With only compact evidence, reset on a different window rather than
+        // carrying a potentially muted speaker into another call.
+        bool replaced=p.Valid && (p.MainCall!=IntPtr.Zero && mainCall!=IntPtr.Zero
+            ? p.MainCall!=mainCall
+            : p.CompactCall!=IntPtr.Zero && compactCall!=IntPtr.Zero && p.CompactCall!=compactCall);
         if(meeting && (replaced || multipleCalls || p.ConfirmedEnd || missingScans>=3 || (!p.Valid && absent.ElapsedMilliseconds>15000))){
-            meeting=false;active="";mainCall=IntPtr.Zero;
+            meeting=false;active="";mainCall=compactCall=IntPtr.Zero;
             fadeTimer.Stop();fade.Reset(settings.Default);
             if(multipleCalls)mixer.Release();
             resetPending=true;
@@ -716,6 +726,7 @@ class MixerWindow : Form {
             if(!meeting && mixer.Count==0)resetPending=true;
             meeting=true;
             if(p.MainCall!=IntPtr.Zero)mainCall=p.MainCall;
+            if(p.CompactCall!=IntPtr.Zero)compactCall=p.CompactCall;
         }
         bool switched=p.Valid && !string.IsNullOrWhiteSpace(p.Name) && !String.Equals(active,p.Name,StringComparison.OrdinalIgnoreCase);
         if(switched)active=p.Name;
