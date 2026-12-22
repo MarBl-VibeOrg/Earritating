@@ -68,10 +68,31 @@ class Mixer {
         }
     }
     Dictionary<string,Channel> channels=new Dictionary<string,Channel>();
+    // Store only levels, never a disconnected COM object. A session can return
+    // with our last attenuated value still applied, including zero.
+    readonly Dictionary<string,Tuple<float,float>> pending=new Dictionary<string,Tuple<float,float>>();
+    public bool NeedsRestore {get{return pending.Count!=0;}}
+    void Remember(Channel c){
+        if(c.Changed)pending[c.Device.Id]=Tuple.Create(c.Base,c.Last);
+    }
+    public void RestoreReturning(IEnumerable<Audio> devices){
+        foreach(var d in devices){
+            Tuple<float,float> levels;
+            if(!pending.TryGetValue(d.Id,out levels))continue;
+            try{
+                float current;d.Volume.Get(out current);
+                if(Math.Abs(current-levels.Item2)<0.0001f){
+                    var context=Guid.Empty;
+                    d.Volume.Set(levels.Item1,ref context);
+                }
+                pending.Remove(d.Id);
+            }catch(COMException){ /* Retry when the endpoint is available. */ }
+        }
+    }
     public int Count {get{return channels.Values.Count(c=>!c.Unavailable);}}
     public void Discover(List<Audio> list){
         foreach(var key in channels.Keys.Except(list.Select(x=>x.Id)).ToArray()){
-            try{Restore(channels[key]);}catch(COMException){ /* Endpoint removed. */ }
+            try{Restore(channels[key]);}catch(COMException){Remember(channels[key]);}
             channels.Remove(key);
         }
         foreach(var d in list){
@@ -82,7 +103,18 @@ class Mixer {
                 continue;
             }
             c=new Channel{Device=d};
-            try{c.Last=c.Base=c.Read();channels.Add(d.Id,c);}
+            try{
+                c.Last=c.Base=c.Read();
+                Tuple<float,float> levels;
+                if(pending.TryGetValue(d.Id,out levels)){
+                    // Respect external changes made while the endpoint was absent.
+                    if(Math.Abs(c.Last-levels.Item2)<0.0001f){
+                        c.Base=levels.Item1;c.Changed=true;
+                    }
+                    pending.Remove(d.Id);
+                }
+                channels.Add(d.Id,c);
+            }
             catch(COMException){ /* Retry on the next scan. */ }
         }
     }
@@ -92,7 +124,7 @@ class Mixer {
     }
     public bool Release(){
         bool ok=true;
-        foreach(var c in channels.Values)try{Restore(c);}catch(COMException){ok=false;}
+        foreach(var c in channels.Values)try{Restore(c);}catch(COMException){Remember(c);ok=false;}
         channels.Clear();return ok;
     }
     public bool FullVolumeOnExit(Func<List<Audio>> find){

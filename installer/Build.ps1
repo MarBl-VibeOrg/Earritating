@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$WixTools,
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '1.0.2'
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '1.0.3'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot

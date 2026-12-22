@@ -13,22 +13,50 @@ using C = System.Windows.Automation.ControlType;
 
 [assembly: System.Reflection.AssemblyTitle("Earritating")]
 [assembly: System.Reflection.AssemblyProduct("Earritating")]
-[assembly: System.Reflection.AssemblyVersion("1.0.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.3.0")]
 class Probe {
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
     static readonly Regex Speaking = new Regex(@"^([^\r\n]{1,150}?) is speaking[.]?$",RegexOptions.IgnoreCase);
     public string State="Waiting for Teams", Name="", Source="";
-    public bool Valid,ConfirmedEnd;
+    public bool Valid,ConfirmedEnd,MissingControls,MultipleCalls;
     public IntPtr MainCall;
     public HashSet<string> People=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> Roster=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    static readonly Regex Role=new Regex(@", (?:Organizer|Presenter|Guest|External|Attendee)$",RegexOptions.IgnoreCase);
+    internal static string RosterName(string label){
+        var m=Regex.Match(label,@"^(.{1,200}?), (?:Unmuted|Muted)\b",RegexOptions.IgnoreCase);
+        return m.Success?m.Groups[1].Value.Trim():"";
+    }
+    internal static string ResolveName(string raw,HashSet<string> known){
+        // A role can also be a person's name. Prefer the longest corroborated
+        // tile or speaker label. Without evidence never silently shorten a name.
+        string candidate=raw;
+        while(!known.Contains(candidate)){
+            string shorter=Role.Replace(candidate,"");
+            if(shorter==candidate)return raw;
+            candidate=shorter;
+        }
+        return candidate;
+    }
+    internal void FinishScan(int main,int compact,int minimized,int errors){
+        MultipleCalls=main>1 || compact>1 || (main==1 && compact==1 && minimized==0);
+        if(MultipleCalls){
+            Valid=false;Name=Source="";MainCall=IntPtr.Zero;
+            People.Clear();Roster.Clear();State="Multiple calls";return;
+        }
+        Valid=main+compact>0 && errors==0;
+        MissingControls=main+compact==0 && errors==0;
+        State=errors>0?"Window changed, retrying":MissingControls?"Waiting for meeting":
+              minimized>0?"Meeting minimized":"Meeting open";
+    }
     static Condition Kind(C kind) { return new PropertyCondition(A.ControlTypeProperty,kind); }
     public static Probe Read() {
         Gallery.PhysicalCoordinates();var result=new Probe();
         var ids=new HashSet<int>();
         foreach(var p in Process.GetProcessesByName("ms-teams")) using(p) ids.Add(p.Id);
         if(ids.Count==0){result.ConfirmedEnd=true;return result;}
-        int calls=0, minimized=0, errors=0;
+        int mainCount=0, compactCount=0, minimized=0, errors=0;
         var candidates=new HashSet<string>();var highlighted=new HashSet<string>();
         var cache=new CacheRequest();
         cache.Add(A.BoundingRectangleProperty);cache.Add(A.NameProperty); cache.Add(A.AutomationIdProperty); cache.Add(A.ControlTypeProperty);
@@ -45,15 +73,14 @@ class Probe {
                         if(c.ControlType==C.Button){
                             if(c.AutomationId.IndexOf("microphone",StringComparison.OrdinalIgnoreCase)>=0)mic=true;
                             if(c.Name=="Show more people")compact=true;
-                        } else if(c.ControlType==C.MenuItem || c.ControlType==C.TreeItem){
-                            var m=Regex.Match(c.Name, c.ControlType==C.MenuItem?
-                                @"^(.{1,120}?), (?:video is |Has |muted\b|unmuted\b)":
-                                @"^(.{1,120}?)(?:, (?:Organizer|Presenter|Guest|External|Attendee))*, (?:Unmuted|Muted)\b",RegexOptions.IgnoreCase);
-                            if(m.Success && !Regex.IsMatch(m.Groups[1].Value,@"^[^,]+ video, ",RegexOptions.IgnoreCase))
-                                {
+                        } else if(c.ControlType==C.TreeItem){
+                            var person=RosterName(c.Name);
+                            if(person.Length>0)roster.Add(person);
+                        } else if(c.ControlType==C.MenuItem){
+                            var m=Regex.Match(c.Name,@"^(.{1,150}?), (?:video is |Has |muted\b|unmuted\b)",RegexOptions.IgnoreCase);
+                            if(m.Success && !Regex.IsMatch(m.Groups[1].Value,@"^[^,]+ video, ",RegexOptions.IgnoreCase)){
                                 string person=m.Groups[1].Value.Trim();
-                                roster.Add(person);
-                                if(c.ControlType==C.MenuItem)tiles.Add(Tuple.Create(person,c.BoundingRectangle));
+                                tiles.Add(Tuple.Create(person,c.BoundingRectangle));
                             }
                         } else {
                             var m=Speaking.Match(c.Name);
@@ -62,10 +89,12 @@ class Probe {
                     }
                 }
                 if(!mic)continue;
-                if(!compact && (result.MainCall==IntPtr.Zero || IsIconic(hwnd)))result.MainCall=hwnd;
-                calls++; result.People.UnionWith(roster);
+                if(compact)compactCount++;
+                else{mainCount++;result.MainCall=hwnd;}
+                result.People.UnionWith(tiles.Select(t=>t.Item1));
+                result.Roster.UnionWith(roster);
                 bool mini=IsIconic(hwnd);
-                if(mini)minimized++;
+                if(mini && !compact)minimized++;
                 if(!mini && !compact && local.Count==0){
                     foreach(var tile in tiles)
                         if(Gallery.Highlighted(hwnd,tile.Item2))highlighted.Add(tile.Item1);
@@ -76,10 +105,8 @@ class Probe {
               catch(COMException){errors++;}
               catch(InvalidOperationException){errors++;}
         }
-        result.Valid=calls>0 && errors==0;
-        result.ConfirmedEnd=calls==0 && errors==0;
-        result.State=errors>0?"Window changed, retrying":calls==0?"Waiting for meeting":
-          minimized>0?"Meeting minimized":"Meeting open";
+        result.FinishScan(mainCount,compactCount,minimized,errors);
+        if(!result.Valid){result.People.Clear();result.Roster.Clear();return result;}
         if(candidates.Count==0 && highlighted.Count>0){
             candidates=highlighted;result.Source="Gallery border";
         }
@@ -467,7 +494,10 @@ class MixerWindow : Form {
     Slider baseline,speed; string DurationText(){return settings.TransitionMs==0?"Instant":settings.TransitionMs+" ms";}
     Label saveState;
     readonly ToolTip fullNameTip=new ToolTip();
-    bool meeting,closing;
+    bool meeting,closing,multipleCalls;
+    int missingScans;
+    readonly HashSet<string> knownNames=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<string> rosterLabels=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     IntPtr mainCall;
     readonly SpeakerFade fade=new SpeakerFade();
     readonly Stopwatch elapsed=new Stopwatch();
@@ -523,6 +553,7 @@ class MixerWindow : Form {
         heading=Line(this,"Participants",22,249,220,27,12,true);
         saveState=Line(this,"Auto-save on this PC",232,249,291,27,9,false);
         saveState.TextAlign=ContentAlignment.TopRight;saveState.ForeColor=Accent;
+        if(settings.Recovered)saveState.Text=settings.RecoveryUnsaved?"Recovered settings in memory":"Settings recovered · backup saved";
         list.SetBounds(23,286,505,324);list.AutoScroll=true;list.WrapContents=false;
         list.FlowDirection=FlowDirection.TopDown;Controls.Add(list);
         empty=Line(list,"Open People in your meeting, then keep the gallery or compact view visible to detect speakers.",0,0,465,86,11,false);
@@ -595,7 +626,15 @@ class MixerWindow : Form {
     }
     void UpdateVolume(bool switchSpeaker=false){
         if(closing)return;
+        if((!meeting || !auto.Checked) && mixer.NeedsRestore && scan.ElapsedMilliseconds>1800){
+            scan.Restart();
+            try{mixer.RestoreReturning(Audio.Find(true));}catch(COMException){}
+        }
         if(!auto.Checked){output.Text=warning==""?"Paused   /   Original Teams volume":warning;return;}
+        if(multipleCalls){
+            output.Text="Automatic volume suspended until one call remains.";
+            return;
+        }
         try{
             if(resetPending || scan.ElapsedMilliseconds>1800){
                 resetPending=false;scan.Restart();mixer.Discover(meeting?Audio.Find():new List<Audio>());
@@ -629,12 +668,18 @@ class MixerWindow : Form {
     void Display(Probe p){
         if(closing)return;
         fresh.Restart();
+        // A successful but incomplete UIA snapshot is not proof of a hang-up.
+        missingScans=p.MissingControls?Math.Min(missingScans+1,3):0;
+        if(p.MultipleCalls)multipleCalls=true;
+        else if(p.Valid || p.ConfirmedEnd || missingScans>=3)multipleCalls=false;
         // Compact windows can come and go during one call. Only compare main windows.
         bool replaced=p.Valid && p.MainCall!=IntPtr.Zero && mainCall!=IntPtr.Zero && p.MainCall!=mainCall;
-        if(meeting && (replaced || p.ConfirmedEnd || (!p.Valid && absent.ElapsedMilliseconds>15000))){
+        if(meeting && (replaced || multipleCalls || p.ConfirmedEnd || missingScans>=3 || (!p.Valid && absent.ElapsedMilliseconds>15000))){
             meeting=false;active="";mainCall=IntPtr.Zero;
             fadeTimer.Stop();fade.Reset(settings.Default);
+            if(multipleCalls)mixer.Release();
             resetPending=true;
+            knownNames.Clear();rosterLabels.Clear();
             foreach(var row in rows.Values){fullNameTip.SetToolTip(row.Title,null);row.Dispose();}
             rows.Clear();empty.Visible=true;
         }
@@ -649,9 +694,19 @@ class MixerWindow : Form {
         bool holding=active!="" && (!p.Valid || string.IsNullOrWhiteSpace(p.Name));
         if(holding)p.Source="Holding volume";
         state.Text=p.State+(p.Source==""?"":"   /   "+p.Source);
-        speaker.Text=active==""?"No speaker detected":holding?"Last: "+active:active;
-        if(active!="")p.People.Add(active);
-        foreach(string name in p.People.OrderBy(n=>n)){
+        speaker.Text=multipleCalls?"Multiple calls detected":active==""?"No speaker detected":holding?"Last: "+active:active;
+        if(p.Valid){
+            knownNames.UnionWith(p.People);
+            if(active!="")knownNames.Add(active);
+            rosterLabels.UnionWith(p.Roster);
+        }
+        var people=new HashSet<string>(knownNames,StringComparer.OrdinalIgnoreCase);
+        foreach(var raw in rosterLabels)people.Add(Probe.ResolveName(raw,knownNames));
+        foreach(var obsolete in rows.Keys.Where(k=>!people.Contains(k)).ToArray()){
+            fullNameTip.SetToolTip(rows[obsolete].Title,null);
+            rows[obsolete].Dispose();rows.Remove(obsolete);
+        }
+        foreach(string name in people.OrderBy(n=>n)){
             if(String.IsNullOrWhiteSpace(name)||rows.ContainsKey(name))continue;
             empty.Visible=false;
             var r=new Row(name,v=>SetPerson(name,v));r.RefreshLevel(settings.Get(name),settings.Default);fullNameTip.SetToolTip(r.Title,name);r.Arrange(list.Width-SystemInformation.VerticalScrollBarWidth-Px(6));rows.Add(name,r);list.Controls.Add(r);
@@ -685,7 +740,11 @@ class MixerWindow : Form {
         using(var guard=new Mutex(false,"Local\\Earritating_1")){
             bool acquired=true;try{acquired=guard.WaitOne(0);}catch(AbandonedMutexException){} if(!acquired){if(!args.Contains("--tray"))reopen.Set();return;}
             SetProcessDPIAware();Application.EnableVisualStyles();Levels levels;
-            try{Levels.Migrate();levels=new Levels(Levels.FileName);}
+            try{
+                Levels.Migrate();
+                string old=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TeamsSpeakerMixer","levels.txt");
+                levels=new Levels(Levels.FileName,old);
+            }
             catch(Exception){MessageBox.Show("Could not load saved volumes. Check "+Levels.FileName);return;}
             var window=new MixerWindow(levels,args.Contains("--tray"));
 
