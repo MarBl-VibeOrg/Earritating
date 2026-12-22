@@ -2,6 +2,14 @@
 
 Earritating adjusts local playback in the Windows Teams desktop app based on who is speaking.
 
+## Screenshots
+
+In this fictional meeting, Earritating highlights the current speaker and adjusts Teams playback from Maya’s 90% to Avery’s 35% over 350 ms. Jonah uses the 60% default.
+
+| Teams open in gallery view | Teams minimized in compact view |
+| :---: | :---: |
+| [![Earritating highlights Maya Chen and sets playback to 90%](docs/screenshots/gallery.png)](docs/screenshots/gallery.png) | [![Earritating highlights Avery Brooks and sets playback to 35%](docs/screenshots/compact.png)](docs/screenshots/compact.png) |
+
 ## Install on Windows
 
 1. Download the x64 MSI and find its SHA-256 checksum from the [release page](https://github.com/MarBl-VibeOrg/Earritating/releases). Use Windows 10 or 11 x64 with .NET Framework 4.8 and the English Teams desktop app. The installer is unsigned. Check the file with `Get-FileHash .\Earritating-1.0.5-x64.msi` and compare it with the published checksum.
