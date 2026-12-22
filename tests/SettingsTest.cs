@@ -10,8 +10,9 @@ class SettingsTest {
         try {
             File.WriteAllLines(file,new[]{"default=65","transitionMs=450"});
             var prefs=new Levels(file);
-            if(!prefs.Automatic)throw new Exception("Expected automatic mode for old settings.");
-            prefs.Set("Example",35);
+            if(prefs.Automatic || !prefs.Recovered)throw new Exception("Incomplete settings should pause automation.");
+            foreach(string backup in Directory.GetFiles(Path.GetDirectoryName(file),Path.GetFileName(file)+".corrupt-*"))File.Delete(backup);
+            prefs.Set("Example",35);prefs.Save();
             foreach(bool enabled in new[]{false,true}){
                 using(var form=new MixerWindow(prefs,false,false)){
                     var flags=BindingFlags.Instance|BindingFlags.NonPublic;

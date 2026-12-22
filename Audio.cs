@@ -10,21 +10,21 @@ interface IDevices { void All(int flow,int mask,out ICollectionAudio list); }
 [ComImport,Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface ICollectionAudio { void Count(out int count);void Item(int index,out IDevice item); }
 [ComImport,Guid("D666063F-1587-4E43-81F1-B948E807363F"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IDevice {void Activate(ref Guid id,int context,IntPtr args,out IManager manager);}
+interface IDevice {void Activate(ref Guid id,int context,IntPtr args,out IManager manager);void SkipStore();void GetId([MarshalAs(UnmanagedType.LPWStr)]out string id);}
 [ComImport,Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IManager {void Skip1();void Skip2();void Sessions(out ISessions list);}
 [ComImport,Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface ISessions {void Count(out int n);void Item(int i,[MarshalAs(UnmanagedType.IUnknown)]out object item);}
 [ComImport,Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface ISession {
- void State(out int state);void GetName();void SetName();void GetIcon();void SetIcon();void GetGroup(out Guid group);void SetGroup();void Register();void Unregister();void Identifier();
+ void State(out int state);void GetName();void SetName();void GetIcon();void SetIcon();void GetGroup(out Guid group);void SetGroup();void Register();void Unregister();void Identifier([MarshalAs(UnmanagedType.LPWStr)]out string id);
  void Instance([MarshalAs(UnmanagedType.LPWStr)]out string id);
  [PreserveSig]int ProcessId(out int pid);
 }
 [ComImport,Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface ILevel {void Set(float level,ref Guid context);void Get(out float level);}
 class Audio {
- public string Id;
+ public string Id,SessionKey;
  public ILevel Volume;
  public static List<Audio> Find(bool includeInactive=false){
     var result=new List<Audio>();
@@ -47,7 +47,13 @@ class Audio {
             int pid,state;s.State(out state);
             if((state!=1 && !(includeInactive && state==0)) || s.ProcessId(out pid)!=0 || !ids.Contains(pid))continue;
             string key;s.Instance(out key);
-            result.Add(new Audio{Id=key,Volume=(ILevel)item});
+            string stable=null;
+            try{
+                string endpoint,session;dev.GetId(out endpoint);s.Identifier(out session);
+                if(!String.IsNullOrEmpty(endpoint) && !String.IsNullOrEmpty(session))
+                    stable=endpoint+"|"+session;
+            }catch(COMException){ /* Exact instance matching still works. */ }
+            result.Add(new Audio{Id=key,SessionKey=stable,Volume=(ILevel)item});
           }catch(COMException){ /* A session can expire during enumeration. */ }
         }
       }catch(COMException){ /* Keep working endpoints when a headset disappears. */ }
@@ -68,29 +74,56 @@ class Mixer {
         }
     }
     Dictionary<string,Channel> channels=new Dictionary<string,Channel>();
-    // Store only levels, never a disconnected COM object. A session can return
-    // with our last attenuated value still applied, including zero.
-    readonly Dictionary<string,Tuple<float,float>> pending=new Dictionary<string,Tuple<float,float>>();
-    public bool NeedsRestore {get{return pending.Count!=0;}}
+    class Pending {
+        public string Id,SessionKey;
+        public float Base,Last;
+        public long Time;
+    }
+    readonly List<Pending> pending=new List<Pending>();
+    readonly Func<long> now;
+    public Mixer():this(Stopwatch.StartNew()){}
+    Mixer(Stopwatch clock):this(()=>clock.ElapsedMilliseconds){}
+    internal Mixer(Func<long> milliseconds){now=milliseconds;}
+    void Expire(){
+        long cutoff=now()-300000;
+        pending.RemoveAll(p=>p.Time<=cutoff);
+    }
+    public bool NeedsRestore {get{Expire();return pending.Count!=0;}}
     void Remember(Channel c){
-        if(c.Changed)pending[c.Device.Id]=Tuple.Create(c.Base,c.Last);
+        if(!c.Changed)return;
+        Expire();
+        pending.RemoveAll(p=>p.Id==c.Device.Id);
+        if(pending.Count>=32)pending.RemoveAt(0);
+        pending.Add(new Pending{Id=c.Device.Id,SessionKey=c.Device.SessionKey,Base=c.Base,Last=c.Last,Time=now()});
+    }
+    Pending Match(Audio d,List<Audio> devices){
+        var exact=pending.Find(p=>p.Id==d.Id);
+        if(exact!=null || String.IsNullOrEmpty(d.SessionKey))return exact;
+        // Instance IDs can change on reconnect. Never guess between parallel sessions.
+        var matches=pending.Where(p=>p.SessionKey==d.SessionKey).ToArray();
+        if(matches.Length!=1 || devices.Count(a=>a.SessionKey==d.SessionKey)!=1 ||
+           devices.Any(a=>a.Id==matches[0].Id))return null;
+        return matches[0];
     }
     public void RestoreReturning(IEnumerable<Audio> devices){
-        foreach(var d in devices){
-            Tuple<float,float> levels;
-            if(!pending.TryGetValue(d.Id,out levels))continue;
+        Expire();
+        var list=devices.ToList();
+        foreach(var d in list){
+            var levels=Match(d,list);
+            if(levels==null)continue;
             try{
                 float current;d.Volume.Get(out current);
-                if(Math.Abs(current-levels.Item2)<0.0001f){
+                if(Math.Abs(current-levels.Last)<0.0001f){
                     var context=Guid.Empty;
-                    d.Volume.Set(levels.Item1,ref context);
+                    d.Volume.Set(levels.Base,ref context);
                 }
-                pending.Remove(d.Id);
+                pending.Remove(levels);
             }catch(COMException){ /* Retry when the endpoint is available. */ }
         }
     }
     public int Count {get{return channels.Values.Count(c=>!c.Unavailable);}}
     public void Discover(List<Audio> list){
+        Expire();
         foreach(var key in channels.Keys.Except(list.Select(x=>x.Id)).ToArray()){
             try{Restore(channels[key]);}catch(COMException){Remember(channels[key]);}
             channels.Remove(key);
@@ -105,13 +138,13 @@ class Mixer {
             c=new Channel{Device=d};
             try{
                 c.Last=c.Base=c.Read();
-                Tuple<float,float> levels;
-                if(pending.TryGetValue(d.Id,out levels)){
+                var levels=Match(d,list);
+                if(levels!=null){
                     // Respect external changes made while the endpoint was absent.
-                    if(Math.Abs(c.Last-levels.Item2)<0.0001f){
-                        c.Base=levels.Item1;c.Changed=true;
+                    if(Math.Abs(c.Last-levels.Last)<0.0001f){
+                        c.Base=levels.Base;c.Changed=true;
                     }
-                    pending.Remove(d.Id);
+                    pending.Remove(levels);
                 }
                 channels.Add(d.Id,c);
             }

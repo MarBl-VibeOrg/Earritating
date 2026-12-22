@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -13,20 +13,20 @@ using C = System.Windows.Automation.ControlType;
 
 [assembly: System.Reflection.AssemblyTitle("Earritating")]
 [assembly: System.Reflection.AssemblyProduct("Earritating")]
-[assembly: System.Reflection.AssemblyVersion("1.0.3.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.3.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.4.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.4.0")]
 class Probe {
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
     static readonly Regex Speaking = new Regex(@"^([^\r\n]{1,150}?) is speaking[.]?$",RegexOptions.IgnoreCase);
     public string State="Waiting for Teams", Name="", Source="";
     public bool Valid,ConfirmedEnd,MissingControls,MultipleCalls;
-    public IntPtr MainCall;
+    public IntPtr MainCall,CompactCall;
     public HashSet<string> People=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> Roster=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-    static readonly Regex Role=new Regex(@", (?:Organizer|Presenter|Guest|External|Attendee)$",RegexOptions.IgnoreCase);
+    internal static readonly Regex Role=new Regex(@", (?:Organizer|Presenter|Guest|External|Attendee)$",RegexOptions.IgnoreCase);
     internal static string RosterName(string label){
         var m=Regex.Match(label,@"^(.{1,200}?), (?:Unmuted|Muted)\b",RegexOptions.IgnoreCase);
-        return m.Success?m.Groups[1].Value.Trim():"";
+        return m.Success?Levels.Normalize(m.Groups[1].Value):"";
     }
     internal static string ResolveName(string raw,HashSet<string> known){
         // A role can also be a person's name. Prefer the longest corroborated
@@ -79,17 +79,17 @@ class Probe {
                         } else if(c.ControlType==C.MenuItem){
                             var m=Regex.Match(c.Name,@"^(.{1,150}?), (?:video is |Has |muted\b|unmuted\b)",RegexOptions.IgnoreCase);
                             if(m.Success && !Regex.IsMatch(m.Groups[1].Value,@"^[^,]+ video, ",RegexOptions.IgnoreCase)){
-                                string person=m.Groups[1].Value.Trim();
+                                string person=Levels.Normalize(m.Groups[1].Value);
                                 tiles.Add(Tuple.Create(person,c.BoundingRectangle));
                             }
                         } else {
                             var m=Speaking.Match(c.Name);
-                            if(m.Success)local.Add(m.Groups[1].Value.Trim());
+                            if(m.Success)local.Add(Levels.Normalize(m.Groups[1].Value));
                         }
                     }
                 }
                 if(!mic)continue;
-                if(compact)compactCount++;
+                if(compact){compactCount++;result.CompactCall=hwnd;}
                 else{mainCount++;result.MainCall=hwnd;}
                 result.People.UnionWith(tiles.Select(t=>t.Item1));
                 result.Roster.UnionWith(roster);
@@ -495,7 +495,10 @@ class MixerWindow : Form {
     Label saveState;
     readonly ToolTip fullNameTip=new ToolTip();
     bool meeting,closing,multipleCalls;
-    int missingScans;
+    int missingScans,singleScans;
+    IntPtr candidateCall;
+    readonly Dictionary<string,int?> provisional=new Dictionary<string,int?>(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<string> edited=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     readonly HashSet<string> knownNames=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     readonly HashSet<string> rosterLabels=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     IntPtr mainCall;
@@ -506,10 +509,24 @@ class MixerWindow : Form {
         try{settings.Save();saveState.Text="Saved on this PC";saveState.ForeColor=Accent;}
         catch(Exception){saveState.Text="Save failed. Check folder access.";saveState.ForeColor=Color.Firebrick;}
     }
+    int? EffectiveLevel(string name){
+        if(!edited.Contains(name)){
+            var matches=provisional.Where(p=>String.Equals(Probe.ResolveName(p.Key,knownNames),name,StringComparison.OrdinalIgnoreCase)).ToArray();
+            if(matches.Length==1)return matches[0].Value;
+        }
+        return settings.Get(name);
+    }
     void SetPerson(string name,int? value){
-        settings.Set(name,value);
+        if(!knownNames.Contains(name) && Probe.Role.IsMatch(name)){
+            provisional[name]=value;
+            saveState.Text="For this meeting only";
+        }else{
+            edited.Add(name);
+            settings.Set(name,value);
+            SaveLevels();
+        }
         rows[name].RefreshLevel(value,settings.Default);
-        SaveLevels();UpdateVolume();
+        UpdateVolume();
     }
     public MixerWindow(Levels initial,bool hidden=false,bool useTray=true){
         settings=initial;
@@ -535,7 +552,7 @@ class MixerWindow : Form {
         baseline.SetBounds(15,43,249,30);deck.Controls.Add(baseline);
         baseline.ValueChanged+=delegate{
             settings.Default=baseline.Value;pct.Text=settings.Default+"%";
-            foreach(var pair in rows)pair.Value.RefreshLevel(settings.Get(pair.Key),settings.Default);
+            foreach(var pair in rows)pair.Value.RefreshLevel(EffectiveLevel(pair.Key),settings.Default);
             SaveLevels();UpdateVolume();
         };
         Line(deck,"Transition time",288,16,144,26,10,true);
@@ -671,7 +688,18 @@ class MixerWindow : Form {
         // A successful but incomplete UIA snapshot is not proof of a hang-up.
         missingScans=p.MissingControls?Math.Min(missingScans+1,3):0;
         if(p.MultipleCalls)multipleCalls=true;
-        else if(p.Valid || p.ConfirmedEnd || missingScans>=3)multipleCalls=false;
+        if(multipleCalls){
+            IntPtr handle=p.MainCall!=IntPtr.Zero?p.MainCall:p.CompactCall;
+            if(p.ConfirmedEnd)multipleCalls=false;
+            else if(p.Valid && !p.MultipleCalls && handle!=IntPtr.Zero){
+                singleScans=handle==candidateCall?singleScans+1:1;
+                candidateCall=handle;
+                if(singleScans>=3)multipleCalls=false;
+            }else singleScans=0;
+            if(!multipleCalls)singleScans=0;
+            else p=new Probe{State="Waiting for one stable call"};
+        }
+        p.Name=Levels.Normalize(p.Name);
         // Compact windows can come and go during one call. Only compare main windows.
         bool replaced=p.Valid && p.MainCall!=IntPtr.Zero && mainCall!=IntPtr.Zero && p.MainCall!=mainCall;
         if(meeting && (replaced || multipleCalls || p.ConfirmedEnd || missingScans>=3 || (!p.Valid && absent.ElapsedMilliseconds>15000))){
@@ -679,7 +707,7 @@ class MixerWindow : Form {
             fadeTimer.Stop();fade.Reset(settings.Default);
             if(multipleCalls)mixer.Release();
             resetPending=true;
-            knownNames.Clear();rosterLabels.Clear();
+            knownNames.Clear();rosterLabels.Clear();provisional.Clear();edited.Clear();
             foreach(var row in rows.Values){fullNameTip.SetToolTip(row.Title,null);row.Dispose();}
             rows.Clear();empty.Visible=true;
         }
@@ -696,9 +724,9 @@ class MixerWindow : Form {
         state.Text=p.State+(p.Source==""?"":"   /   "+p.Source);
         speaker.Text=multipleCalls?"Multiple calls detected":active==""?"No speaker detected":holding?"Last: "+active:active;
         if(p.Valid){
-            knownNames.UnionWith(p.People);
+            knownNames.UnionWith(p.People.Select(Levels.Normalize));
             if(active!="")knownNames.Add(active);
-            rosterLabels.UnionWith(p.Roster);
+            rosterLabels.UnionWith(p.Roster.Select(Levels.Normalize));
         }
         var people=new HashSet<string>(knownNames,StringComparer.OrdinalIgnoreCase);
         foreach(var raw in rosterLabels)people.Add(Probe.ResolveName(raw,knownNames));
@@ -709,10 +737,11 @@ class MixerWindow : Form {
         foreach(string name in people.OrderBy(n=>n)){
             if(String.IsNullOrWhiteSpace(name)||rows.ContainsKey(name))continue;
             empty.Visible=false;
-            var r=new Row(name,v=>SetPerson(name,v));r.RefreshLevel(settings.Get(name),settings.Default);fullNameTip.SetToolTip(r.Title,name);r.Arrange(list.Width-SystemInformation.VerticalScrollBarWidth-Px(6));rows.Add(name,r);list.Controls.Add(r);
+            var r=new Row(name,v=>SetPerson(name,v));r.RefreshLevel(EffectiveLevel(name),settings.Default);fullNameTip.SetToolTip(r.Title,name);r.Arrange(list.Width-SystemInformation.VerticalScrollBarWidth-Px(6));rows.Add(name,r);list.Controls.Add(r);
         }
         heading.Text="Participants  ("+rows.Count+")";
         foreach(var pair in rows){
+            if(provisional.Count>0)pair.Value.RefreshLevel(EffectiveLevel(pair.Key),settings.Default);
             bool match=rows.ContainsKey(active) && rows[active]==pair.Value;
             pair.Value.BackColor=pair.Value.Level.BackColor=match?Pale:Color.White;
             pair.Value.Title.ForeColor=match?Accent:Ink;

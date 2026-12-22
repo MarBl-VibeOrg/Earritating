@@ -1,6 +1,7 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
@@ -35,15 +36,29 @@ class Levels {
     public Levels(string file,string legacy=null){
         path=file;
         if(!File.Exists(path))return;
-        var lines=File.ReadAllLines(path);
+        string text=File.ReadAllText(path);
+        var records=new List<string>();
+        using(var reader=new StringReader(text)){
+            string line;
+            while((line=reader.ReadLine())!=null)records.Add(line);
+        }
+        var lines=records.ToArray();
+        bool framed=lines.Length>0 && lines[0]=="format=2";
+        bool complete=framed && lines.Length>=5 && lines[lines.Length-1]=="complete="+(lines.Length-2);
+        if(complete)lines=lines.Skip(1).Take(lines.Length-2).ToArray();
         int valid=ReadEntries(lines);
-        if(valid==lines.Length && valid>0)return;
+        bool globals=lines.Length>=3 && lines[0].StartsWith("default=") &&
+            lines[1].StartsWith("transitionMs=") && lines[2].StartsWith("automatic=");
+        if(valid==lines.Length && globals && (!framed || complete) &&
+            lines.Length==values.Count+3 && text.EndsWith("\n"))return;
         Recovered=true;
         if(valid==0 && legacy!=null && File.Exists(legacy)){
             try{ReadEntries(File.ReadAllLines(legacy));}
             catch(IOException){}
             catch(UnauthorizedAccessException){}
         }
+        // A legacy file without the switch is indistinguishable from a truncated one.
+        Automatic=false;
         // Retain the original bytes even when only one record was truncated.
         RecoveryUnsaved=true;
         try{Save();}catch(IOException){}catch(UnauthorizedAccessException){}
@@ -64,9 +79,10 @@ class Levels {
         }
         return valid;
     }
+    public static string Normalize(string name){return Regex.Replace((name??"").Trim(),@"\s+"," ");}
     static string Key(string name){
         using(var hash=SHA256.Create())
-            return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(Regex.Replace(name.Trim(),@"\s+"," ").ToUpperInvariant()))).Replace("-","");
+            return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(Normalize(name).ToUpperInvariant()))).Replace("-","");
     }
     public int? Get(string name){int n;return values.TryGetValue(Key(name),out n)?(int?)n:null;}
     public void Set(string name,int? level){
@@ -77,6 +93,8 @@ class Levels {
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         var lines=new List<string>{"default="+Default,"transitionMs="+TransitionMs,"automatic="+(Automatic?1:0)};
         foreach(var pair in values)lines.Add(pair.Key+"="+pair.Value);
+        lines.Add("complete="+lines.Count);
+        lines.Insert(0,"format=2");
         string temp=path+".new";
         File.WriteAllLines(temp,lines);
         if(File.Exists(path))File.Replace(temp,path,RecoveryUnsaved?path+".corrupt-"+Guid.NewGuid().ToString("N"):null);
