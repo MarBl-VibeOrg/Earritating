@@ -13,20 +13,21 @@ using C = System.Windows.Automation.ControlType;
 
 [assembly: System.Reflection.AssemblyTitle("Earritating")]
 [assembly: System.Reflection.AssemblyProduct("Earritating")]
-[assembly: System.Reflection.AssemblyVersion("1.0.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.2.0")]
 class Probe {
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
     static readonly Regex Speaking = new Regex(@"^([^\r\n]{1,150}?) is speaking[.]?$",RegexOptions.IgnoreCase);
     public string State="Waiting for Teams", Name="", Source="";
-    public bool Valid;
+    public bool Valid,ConfirmedEnd;
+    public IntPtr MainCall;
     public HashSet<string> People=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     static Condition Kind(C kind) { return new PropertyCondition(A.ControlTypeProperty,kind); }
     public static Probe Read() {
         Gallery.PhysicalCoordinates();var result=new Probe();
         var ids=new HashSet<int>();
         foreach(var p in Process.GetProcessesByName("ms-teams")) using(p) ids.Add(p.Id);
-        if(ids.Count==0)return result;
+        if(ids.Count==0){result.ConfirmedEnd=true;return result;}
         int calls=0, minimized=0, errors=0;
         var candidates=new HashSet<string>();var highlighted=new HashSet<string>();
         var cache=new CacheRequest();
@@ -61,6 +62,7 @@ class Probe {
                     }
                 }
                 if(!mic)continue;
+                if(!compact && (result.MainCall==IntPtr.Zero || IsIconic(hwnd)))result.MainCall=hwnd;
                 calls++; result.People.UnionWith(roster);
                 bool mini=IsIconic(hwnd);
                 if(mini)minimized++;
@@ -75,6 +77,7 @@ class Probe {
               catch(InvalidOperationException){errors++;}
         }
         result.Valid=calls>0 && errors==0;
+        result.ConfirmedEnd=calls==0 && errors==0;
         result.State=errors>0?"Window changed, retrying":calls==0?"Waiting for meeting":
           minimized>0?"Meeting minimized":"Meeting open";
         if(candidates.Count==0 && highlighted.Count>0){
@@ -465,6 +468,7 @@ class MixerWindow : Form {
     Label saveState;
     readonly ToolTip fullNameTip=new ToolTip();
     bool meeting,closing;
+    IntPtr mainCall;
     readonly SpeakerFade fade=new SpeakerFade();
     readonly Stopwatch elapsed=new Stopwatch();
     readonly System.Windows.Forms.Timer fadeTimer=new System.Windows.Forms.Timer{Interval=15};
@@ -613,6 +617,10 @@ class MixerWindow : Form {
                 auto.Checked=false;return;
             }
             output.Text=mixer.Count==0?"Waiting for Teams playback":String.Format("{0:0}% of original volume    /    {1} active Teams session{2}",fade.Current,mixer.Count,mixer.Count==1?"":"s");
+        }catch(COMException){
+            fadeTimer.Stop();fade.Reset(100);
+            scan.Restart();
+            output.Text="Reconnecting to Windows audio...";
         }catch(Exception){
             warning="Playback unavailable. Check Windows mixer and re-enable.";
             auto.Checked=false;
@@ -621,11 +629,20 @@ class MixerWindow : Form {
     void Display(Probe p){
         if(closing)return;
         fresh.Restart();
-        if(p.Valid){absent.Restart();if(!meeting && mixer.Count==0)resetPending=true;meeting=true;}
-        else if(absent.ElapsedMilliseconds>15000 && meeting){
-            meeting=false;active="";
-            foreach(var row in rows.Values)row.Dispose();
+        // Compact windows can come and go during one call. Only compare main windows.
+        bool replaced=p.Valid && p.MainCall!=IntPtr.Zero && mainCall!=IntPtr.Zero && p.MainCall!=mainCall;
+        if(meeting && (replaced || p.ConfirmedEnd || (!p.Valid && absent.ElapsedMilliseconds>15000))){
+            meeting=false;active="";mainCall=IntPtr.Zero;
+            fadeTimer.Stop();fade.Reset(settings.Default);
+            resetPending=true;
+            foreach(var row in rows.Values){fullNameTip.SetToolTip(row.Title,null);row.Dispose();}
             rows.Clear();empty.Visible=true;
+        }
+        if(p.Valid){
+            absent.Restart();
+            if(!meeting && mixer.Count==0)resetPending=true;
+            meeting=true;
+            if(p.MainCall!=IntPtr.Zero)mainCall=p.MainCall;
         }
         bool switched=p.Valid && !string.IsNullOrWhiteSpace(p.Name) && !String.Equals(active,p.Name,StringComparison.OrdinalIgnoreCase);
         if(switched)active=p.Name;
@@ -633,7 +650,6 @@ class MixerWindow : Form {
         if(holding)p.Source="Holding volume";
         state.Text=p.State+(p.Source==""?"":"   /   "+p.Source);
         speaker.Text=active==""?"No speaker detected":holding?"Last: "+active:active;
-                p.People.RemoveWhere(longName=>longName.Contains(", ") && p.People.Any(shortName=>longName.EndsWith(", "+shortName,StringComparison.OrdinalIgnoreCase)));
         if(active!="")p.People.Add(active);
         foreach(string name in p.People.OrderBy(n=>n)){
             if(String.IsNullOrWhiteSpace(name)||rows.ContainsKey(name))continue;
@@ -650,6 +666,13 @@ class MixerWindow : Form {
     }
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [STAThread] static void Main(string[] args){
+        if(args.Length==1 && args[0]=="--remove-startup"){
+            // Do not touch a shortcut belonging to another copy or another program.
+            try{StartupShortcut(startupPath,false);}
+            catch(InvalidOperationException){}
+            catch(Exception){Environment.ExitCode=1;}
+            return;
+        }
         if(args.Length>0 && args[0]=="--check"){
             for(int i=0;i<4;i++){
                 Probe p=Probe.Read();

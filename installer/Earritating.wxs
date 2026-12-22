@@ -6,6 +6,11 @@
              Description="Earritating for Windows" />
     <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of Earritating is installed." />
     <MediaTemplate EmbedCab="yes" />
+    <CustomAction Id="RemoveOwnedStartupLink" FileKey="AppExe" ExeCommand="--remove-startup"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="RemoveOwnedStartupLink" Before="RemoveFiles">Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
     <Icon Id="Earritating.exe" SourceFile="Earritating.exe" />
     <Property Id="ARPPRODUCTICON" Value="Earritating.exe" />
     <Condition Message="Earritating requires 64-bit Windows 10 or later.">Installed OR (VersionNT64 AND WINMAJOR)</Condition>

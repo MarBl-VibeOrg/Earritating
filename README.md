@@ -4,10 +4,10 @@ Earritating adjusts local playback in the Windows Teams desktop app based on who
 
 ## Install on Windows
 
-1. Download the x64 MSI and find its SHA-256 checksum from the [release page](https://github.com/MarBl-VibeOrg/Earritating/releases). Use Windows 10 or 11 x64 with .NET Framework 4.8 and the English Teams desktop app. The installer is unsigned. Check the file with `Get-FileHash .\Earritating-1.0.1-x64.msi` and compare it with the published checksum.
+1. Download the x64 MSI and find its SHA-256 checksum from the [release page](https://github.com/MarBl-VibeOrg/Earritating/releases). Use Windows 10 or 11 x64 with .NET Framework 4.8 and the English Teams desktop app. The installer is unsigned. Check the file with `Get-FileHash .\Earritating-1.0.2-x64.msi` and compare it with the published checksum.
 2. For an MSI upgrade, exit Earritating from the tray and run the new MSI without uninstalling. If switching from a standalone copy, turn off **Start with Windows** in that copy and exit it first. Keep the existing settings folder. The installed copy uses the same preferences.
 3. Run the MSI. It installs only for your Windows user under `%LOCALAPPDATA%\Programs\Earritating` and adds a Start menu shortcut. Open **Earritating** from Start. Enable **Start with Windows** in the app if desired.
-4. Before uninstalling, turn off **Start with Windows** and exit Earritating. Remove it from Windows Settings under Apps. Preferences remain in `%LOCALAPPDATA%\Earritating`.
+4. Exit Earritating, then uninstall it from Windows Settings under Apps. The MSI removes its own startup shortcut on uninstall and preserves it on upgrade. A shortcut pointing to a different copy is left alone. Preferences remain in `%LOCALAPPDATA%\Earritating`.
 
 ## Use Earritating
 
@@ -23,21 +23,21 @@ Minimize hides the mixer while volume control continues. Click the purple wavefo
 
 ## How it works
 
-English Teams accessibility labels provide names from visible tiles, roster rows and speakers as they appear. The visible list clears after 15 seconds without a meeting. The transition time, default and individual adjustments persist across meetings and restarts in %LOCALAPPDATA%\Earritating\levels.txt. The file stores volume values and hashes of normalized display names. Someone who knows a name could match its hash. A renamed person may need a new adjustment. Participants who leave can remain listed. Identical display names share a slider.
+English Teams accessibility labels provide names from visible tiles, roster rows and speakers as they appear. The visible list clears when Teams reports no meeting or a different main meeting window. Temporary accessibility errors get a 15-second grace period. The transition time, default and individual adjustments persist across meetings and restarts in %LOCALAPPDATA%\Earritating\levels.txt. The file stores volume values and hashes of normalized display names. Someone who knows a name could match its hash. A renamed person may need a new adjustment. Participants who leave can remain listed. Identical display names share a slider.
 
 Windows Core Audio adjusts all active ms-teams playback sessions, including any other Teams audio they carry. A slider scales each session's existing level. 100% keeps it unchanged and 0% silences the mix while that name is active. The app does not change the system master volume, microphone, mute state or other callers' settings. It does not record audio or store plain-text names.
 
-Only one adjustment can apply at once. Teams can lag or retain a name during silence. Overlapping voices, shared sound and notifications receive the same adjustment. Until the first speaker is recognized the default applies. During silence, overlapping highlights or a missing label, Holding volume keeps the last selected level until a different speaker is detected. If the entire meeting disappears for 15 seconds, the app clears the last speaker and returns to the original level. The compact view supplies an explicit speaker label. In the restored gallery the mixer samples narrow strips of screen pixels along accessible video tile edges in memory. A tile needs the purple Teams highlight on at least three sides. No images are saved or transmitted. Covered tiles, other layouts, changed theme colors and screen sharing may prevent detection. Look for Gallery border in the status line. Move the mixer off the gallery or use the compact view if detection drops out.
+Only one adjustment can apply at once. Teams can lag or retain a name during silence. Overlapping voices, shared sound and notifications receive the same adjustment. Until the first speaker is recognized the default applies. During silence, overlapping highlights or a missing label, Holding volume keeps the last selected level until a different speaker is detected. A confirmed meeting end restores the original level. A new main meeting window starts with the default until a speaker is identified. If Teams reuses the same window with no observable break, the mixer may not distinguish the two meetings. The compact view supplies an explicit speaker label. In the restored gallery the mixer samples narrow strips of screen pixels along accessible video tile edges in memory. A tile needs the purple Teams highlight on at least three sides. No images are saved or transmitted. Covered tiles, other layouts, changed theme colors and screen sharing may prevent detection. Look for Gallery border in the status line. Move the mixer off the gallery or use the compact view if detection drops out.
 
-If Windows volume changes externally during an adjustment the mixer can pause. Check Windows Volume Mixer before re-enabling. Force-quitting, device removal or a crash can prevent restoration. In that case reset Teams manually in Windows Volume Mixer.
+When a headset disconnects, the mixer continues adjusting other available sessions and retries device discovery. If Windows volume changes externally during an adjustment the mixer can pause. Check Windows Volume Mixer before re-enabling. Force-quitting, device removal or a crash can prevent restoration. In that case reset Teams manually in Windows Volume Mixer.
 
 ## Build
 
 With the mixer closed, run .\Build.ps1 from this folder in Windows PowerShell. The build uses Mixer.cs, Gallery.cs, Levels.cs, Audio.cs and the installed .NET Framework compiler. Run .\Earritating.exe --check | Out-String for anonymous participant and playback counts.
 
-Run `.\tests\Run.ps1` to test settings persistence using temporary sample data. The optional earlier accessibility probe is in `tools\probe`.
+Run `.\tests\Run.ps1` to test settings persistence, migration recovery, call transitions, participant names, audio device failures and shortcut cleanup with temporary data. The optional earlier accessibility probe is in `tools\probe`.
 
-On first launch, Earritating imports the previous mixer settings from the TeamsSpeakerMixer folder in Local AppData if the Earritating folder does not exist.
+Earritating imports missing settings from the legacy TeamsSpeakerMixer folder in Local AppData. An interrupted migration is retried on launch without replacing existing preferences.
 
 ## Build the MSI
 
@@ -50,7 +50,7 @@ $zip = Join-Path $dir 'wix.zip'
 Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/wix/3.14.1/wix.3.14.1.nupkg' -OutFile $zip
 if ((Get-FileHash $zip).Hash -ne '15D50463C73DCE31FBEA5440AC33AF47E92D54D4188166D207E9E39577B8FE0F') { throw 'WiX package checksum mismatch' }
 Expand-Archive $zip -DestinationPath "$dir\wix"
-.\installer\Build.ps1 -WixTools "$dir\wix\tools" -Version 1.0.1
+.\installer\Build.ps1 -WixTools "$dir\wix\tools" -Version 1.0.2
 ```
 
 The script runs the settings tests, compiles the app and builds the MSI under `bin`. The Windows Installer service must be available for validation. ICE91 warnings for the two per-user files are expected. For a new release, update both version attributes in Mixer.cs and the installer version together. The MSI build checks the binary version and assigns one product code per version.

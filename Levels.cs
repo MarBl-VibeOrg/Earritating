@@ -14,12 +14,22 @@ class Levels {
     public static void Migrate(){
         string oldFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TeamsSpeakerMixer");
         string folder=Path.GetDirectoryName(FileName);
-        if(Directory.Exists(folder) || !Directory.Exists(oldFolder))return;
+        Migrate(oldFolder,folder);
+    }
+    internal static void Migrate(string oldFolder,string folder){
+        if(!Directory.Exists(oldFolder))return;
+        string done=Path.Combine(folder,"migration-complete");
+        if(File.Exists(done))return;
         Directory.CreateDirectory(folder);
         foreach(string name in new[]{"levels.txt","window.txt"}){
             string original=Path.Combine(oldFolder,name);
-            if(File.Exists(original))File.Copy(original,Path.Combine(folder,name),false);
+            string dest=Path.Combine(folder,name);
+            if(!File.Exists(original) || File.Exists(dest))continue;
+            string stage=Path.Combine(folder,name+".migrating");
+            File.Copy(original,stage,true);
+            File.Move(stage,dest);
         }
+        File.WriteAllText(done,"1");
     }
     public Levels(string file){
         path=file;

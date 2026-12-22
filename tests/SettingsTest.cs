@@ -5,6 +5,7 @@ using System.Windows.Forms;
 
 class SettingsTest {
     [STAThread] static void Main(){
+        RegressionTests.Run();
         string file=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".txt");
         try {
             File.WriteAllLines(file,new[]{"default=65","transitionMs=450"});

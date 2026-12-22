@@ -34,19 +34,23 @@ class Audio {
     ((IDevices)new Devices()).All(0,1,out devices);
     int count;devices.Count(out count);
     for(int i=0;i<count;i++){
+      try{
         IDevice dev;devices.Item(i,out dev);
         Guid iid=typeof(IManager).GUID;
         IManager manager;dev.Activate(ref iid,23,IntPtr.Zero,out manager);
         ISessions sessions;manager.Sessions(out sessions);
         int n;sessions.Count(out n);
         for(int j=0;j<n;j++){
+          try{
             object item;sessions.Item(j,out item);
             ISession s=(ISession)item;
             int pid,state;s.State(out state);
             if((state!=1 && !(includeInactive && state==0)) || s.ProcessId(out pid)!=0 || !ids.Contains(pid))continue;
             string key;s.Instance(out key);
             result.Add(new Audio{Id=key,Volume=(ILevel)item});
+          }catch(COMException){ /* A session can expire during enumeration. */ }
         }
+      }catch(COMException){ /* Keep working endpoints when a headset disappears. */ }
     }
     return result;
  }
@@ -56,7 +60,7 @@ class Mixer {
     class Channel {
         public Audio Device;
         public float Base,Last;
-        public bool Changed;
+        public bool Changed,Unavailable;
         public float Read(){float v;Device.Volume.Get(out v);return v;}
         public void Set(float value){
             Guid g=Guid.Empty;
@@ -64,14 +68,22 @@ class Mixer {
         }
     }
     Dictionary<string,Channel> channels=new Dictionary<string,Channel>();
-    public int Count {get{return channels.Count;}}
+    public int Count {get{return channels.Values.Count(c=>!c.Unavailable);}}
     public void Discover(List<Audio> list){
         foreach(var key in channels.Keys.Except(list.Select(x=>x.Id)).ToArray()){
-            Restore(channels[key]);channels.Remove(key);
+            try{Restore(channels[key]);}catch(COMException){ /* Endpoint removed. */ }
+            channels.Remove(key);
         }
         foreach(var d in list){
-            if(channels.ContainsKey(d.Id))continue;
-            var c=new Channel{Device=d};c.Last=c.Base=c.Read();channels.Add(d.Id,c);
+            Channel c;
+            if(channels.TryGetValue(d.Id,out c)){
+                // Retain the original level if the same session becomes accessible again.
+                c.Device=d;c.Unavailable=false;
+                continue;
+            }
+            c=new Channel{Device=d};
+            try{c.Last=c.Base=c.Read();channels.Add(d.Id,c);}
+            catch(COMException){ /* Retry on the next scan. */ }
         }
     }
     static void Restore(Channel c){
@@ -102,15 +114,19 @@ class Mixer {
     }
     public bool Apply(float percent){
         foreach(var c in channels.Values){
-            float v=c.Read();
+            if(c.Unavailable)continue;
+            float v;
+            try{v=c.Read();}catch(COMException){c.Unavailable=true;continue;}
             if(Math.Abs(v-c.Last)>0.0001f){
                 if(c.Changed)return false;
                 c.Base=c.Last=v;
             }
         }
         foreach(var c in channels.Values){
+            if(c.Unavailable)continue;
             float target=c.Base*(percent/100f);
-            if(Math.Abs(target-c.Last)>0.00001f)c.Set(target);
+            try{if(Math.Abs(target-c.Last)>0.00001f)c.Set(target);}
+            catch(COMException){c.Unavailable=true;}
         }
         return true;
     }
